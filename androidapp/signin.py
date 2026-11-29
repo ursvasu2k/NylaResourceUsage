@@ -60,7 +60,9 @@ class AndroidCipher:
 
     @staticmethod
     def _java_bytes(value):
-        return [v if v < 128 else v-256 for v in value]
+        # PyJNIus accepts a bytearray buffer for Java byte[]. Integer lists
+        # with negative entries overflow while constructing GCMParameterSpec.
+        return bytearray(value)
 
     @staticmethod
     def _bytes(value):
@@ -73,8 +75,10 @@ class AndroidCipher:
             # KeyProperties.PURPOSE_ENCRYPT | PURPOSE_DECRYPT = 3.
             builder = self.Builder(self.ALIAS, 3)
             builder.setKeySize(256)
-            builder.setBlockModes(['GCM'])
-            builder.setEncryptionPaddings(['NoPadding'])
+            # PyJNIus packs Java varargs itself. A Python list here becomes a
+            # nested String[] and Android aborts with ArrayStoreException.
+            builder.setBlockModes('GCM')
+            builder.setEncryptionPaddings('NoPadding')
             builder.setRandomizedEncryptionRequired(True)
             generator = self.Generator.getInstance('AES', 'AndroidKeyStore')
             generator.init(self.cast('java.security.spec.AlgorithmParameterSpec', builder.build()))

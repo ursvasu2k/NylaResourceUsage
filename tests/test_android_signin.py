@@ -16,6 +16,39 @@ from test_android_reporting import load_main_function
 CREDENTIALS = signin.Credentials('http://example.test', 'TEST-FLAT', 'test-only-π-password')
 
 
+def test_java_byte_buffer_preserves_all_iv_and_ciphertext_bytes():
+    all_bytes = bytes(range(256))
+    assert bytes(signin.AndroidCipher._java_bytes(all_bytes)) == all_bytes
+
+
+def test_keystore_builder_uses_flat_java_varargs():
+    class Builder:
+        def __init__(self, alias, purposes): self.values = {}
+        def setKeySize(self, size): pass
+        def setRandomizedEncryptionRequired(self, required): pass
+        def setBlockModes(self, *modes):
+            assert modes and all(isinstance(x, str) for x in modes), 'Java String... must not receive a nested list'
+            self.values['modes'] = modes
+        def setEncryptionPaddings(self, *paddings):
+            assert paddings and all(isinstance(x, str) for x in paddings)
+            self.values['paddings'] = paddings
+        def build(self): return self.values
+    specs = []
+    class Generator:
+        @staticmethod
+        def getInstance(*args): return Generator()
+        def init(self, spec): specs.append(spec)
+        def generateKey(self): pass
+    class Keys:
+        def containsAlias(self, alias): return False
+        def getKey(self, alias, password): return 'native-key-placeholder'
+    cipher = signin.AndroidCipher.__new__(signin.AndroidCipher)
+    cipher.Builder, cipher.Generator, cipher.keys = Builder, Generator, Keys()
+    cipher.cast = lambda name, value: value
+    assert cipher._key(create=True) == 'native-key-placeholder'
+    assert specs == [{'modes': ('GCM',), 'paddings': ('NoPadding',)}]
+
+
 class TestCipher:
     __test__ = False
 
