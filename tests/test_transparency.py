@@ -15,9 +15,10 @@ TARIFF = {"Data": [
     {"TariffType": "Water", "TariffUnit": "KL", "TariffCost": 50},
 ]}
 BASE = {"tariff": TARIFF, "slabs": {"Data": {"IsSlabAvailable": False}},
-        "home": {"Data": {"EBDGStatus": 1, "MeterBal": 400, "kWhRecToday": 2,
-                           "kWhDelToday": 0, "kWhRecMonth": 100, "CurrentDay_EB": 17,
-                           "CurrentDay_DG": 0, "CurrentMonth_EB": 850}}}
+        # CurrentDay_*/CurrentMonth_* are kWh units (verified against the app);
+        # the home screen gives no per-source rupee charge.
+        "home": {"Data": {"EBDGStatus": 1, "MeterBal": 400, "CurrentDay_EB": 2,
+                           "CurrentDay_DG": 0, "CurrentMonth_EB": 100}}}
 
 
 def item(report, period, name):
@@ -42,11 +43,12 @@ def test_missing_information_is_not_zero_in_any_period():
     assert report.balance is None
 
 
-def test_home_usage_estimate_is_separate_from_actual_charge_and_mode():
+def test_home_units_are_kwh_and_actual_charge_is_unavailable_and_mode():
+    # The home screen gives units (kWh), not a per-source rupee charge.
     report = t.build(BASE, TODAY, TODAY)
     grid = item(report, "day", t.UTILITIES[2])
-    assert grid.used == 2 and grid.estimate == 17 and grid.charged == 17
-    assert grid.check == "Matches within Rs 1"
+    assert grid.used == 2 and grid.estimate == 17 and grid.charged is None
+    assert grid.check == "Estimate only — actual charge unavailable"
     assert report.mode == "Generator power (DG)"
     assert item(report, "day", t.UTILITIES[3]).used == 0
     assert item(report, "current", "Others").charged is None
@@ -173,7 +175,9 @@ def test_cli_saved_report_has_separate_utility_views(tmp_path, capsys):
                  '--date', '2026-11-29', '--as-of', '2026-11-29', '--html', str(target)]) == 0
     output = target.read_text(encoding='utf-8')
     assert all(label in output for label in ('Gas', 'Water', 'Current bill so far', 'Week', 'Month', 'Others'))
-    assert '17.00' in output and 'Matches within Rs 1' in output
+    # Day grid: 2 kWh x 8.5 = Rs 17.00 estimate; the home screen gives no actual
+    # per-source charge, so this is an estimate only (not a false "match").
+    assert 'Rs 17.00' in output and 'Estimate only' in output
     assert 'Not available' in capsys.readouterr().out
 
 

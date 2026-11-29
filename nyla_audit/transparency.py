@@ -393,21 +393,18 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
                 if not multi.data_of(data.get("resources_cost")):
                     item.detail += " No separate charges returned."
             if observation_date == as_of and key in ("current", "day", "month") and is_power:
-                # APK HomeUserFragment reads kWh* as units; its callback formats
-                # CurrentDay_*/CurrentMonth_* with the currency symbol.
-                unit_field = ("kWhRec" if typ == "EB" else "kWhDel") + ("Today" if key == "day" else "Month")
-                reported = value(home, unit_field)
-                reported_charge = value(home, ("CurrentDay_" if key == "day" else "CurrentMonth_") + typ)
-                if reported_charge is not None:
-                    item.charged = reported_charge
+                # Verified against the APK: HomeUserFragment.onResponse reads
+                # getCurrentDay/MonthEB/DG and setHomeUserData displays them with
+                # "kWh". So CurrentDay_*/CurrentMonth_* are UNITS, not rupees, and
+                # the home screen carries no per-source rupee charge.
+                reported = value(home, ("CurrentDay_" if key == "day" else "CurrentMonth_") + typ)
                 if reported is not None:
                     if item.used is None:
                         item.used = reported
-                        item.detail = "Consumption and charge reported separately by the home screen."
+                        item.detail = ("Units (kWh) from the home screen. The home screen gives no "
+                                       "per-source rupee charge; the monthly bill is the source of the actual charge.")
                     elif abs(item.used - reported) > 0.01:
                         item.detail += f" Home screen reports {reported:g} kWh, which differs from the dated total; this report uses dated usage. Confirm the difference."
-                    elif reported_charge is not None:
-                        item.detail += " Actual charge from the home screen."
             if bill and is_power:
                 item.used = value(multi.g(bill, "Consumption"), typ)
                 item.charged = value(multi.g(bill, "Cost"), typ)
