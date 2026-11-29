@@ -88,8 +88,13 @@ def fetch(server, username, password, months=MONTHS):
         res_names, res_totals = elnet.resource_totals(c.resources())
     except elnet.ELNetError:
         pass
-    return {"balance": balance, "mode": mode, "rows": rows,
-            "usage": usage, "res_names": res_names, "res_totals": res_totals}
+    rates = {}
+    try:
+        rates = elnet.tariff_rates(c.tariff())
+    except elnet.ELNetError:
+        pass
+    return {"balance": balance, "mode": mode, "rows": rows, "usage": usage,
+            "res_names": res_names, "res_totals": res_totals, "rates": rates}
 
 
 class Nyla(App):
@@ -180,7 +185,23 @@ class Nyla(App):
         self.content.clear_widgets()
         box = self._col()
         {"bills": self._view_bills, "today": self._view_today, "gw": self._view_gw}[key](box)
+        self._rates_legend(box)
         self.content.add_widget(box)
+
+    def _rates_legend(self, box):
+        """Plain-language rate card shown at the end of every tab."""
+        r = self.data.get("rates", {})
+        ac = elnet.rate_line(r, ("grid", "eb", "mains"))
+        dc = elnet.rate_line(r, ("dg", "generator", "diesel"))
+        gas = elnet.rate_line(r, ("gas",))
+        water = elnet.rate_line(r, ("water",))
+        box.add_widget(Label(size_hint_y=None, height=dp(6)))  # small gap
+        box.add_widget(wrap_label("[b]Rates charged (per unit)[/b]", color=INK, font=14))
+        for name, val in (("AC - Grid power (EB)", ac), ("DC - Generator power (DG)", dc),
+                          ("Gas", gas), ("Water", water)):
+            miss = "Facilities Team" in val
+            box.add_widget(wrap_label(f"[b]{name}:[/b]  {val}",
+                                      color=(BROWN if miss else INK), font=13))
 
     def _view_bills(self, box):
         rows = self.data["rows"]

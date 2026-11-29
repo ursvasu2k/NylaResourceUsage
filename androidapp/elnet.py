@@ -80,6 +80,9 @@ class Client:
                           {"MeterID": self.meter_id, "UserId": self.user_id, "Type": 2,
                            "Input": period_code, "StartDate": "", "EndDate": ""}, auth=True)
 
+    def tariff(self) -> dict:
+        return self._post("TariffMaster", {"MeterID": self.meter_id}, auth=True)
+
 
 # --- tolerant parsing (mirrors nyla_audit.multi, trimmed) --------------------
 def _num(v):
@@ -118,6 +121,34 @@ def parse_bill(raw):
 
 def prev_month(y, m):
     return (y - 1, 12) if m == 1 else (y, m - 1)
+
+
+def tariff_rates(raw):
+    """Map the tariff list to plain per-unit rates keyed by type (lowercased).
+
+    Each value is (cost, unit_text). Missing types are simply absent.
+    """
+    d = _get(raw, "Data")
+    rows = d if isinstance(d, list) else (_get(d, "Data") if isinstance(d, dict) else [])
+    out = {}
+    for r in rows or []:
+        typ = str(_get(r, "TariffType", "Type") or "").strip().lower()
+        cost = _num(_get(r, "TariffCost", "Cost"))
+        unit = str(_get(r, "TariffUnit", "Unit") or "").strip()
+        if typ:
+            out[typ] = (cost, unit)
+    return out
+
+
+def rate_line(rates, keys):
+    """Human 'Rs X per unit' for the first matching key, else a facilities note."""
+    for k in keys:
+        if k in rates and rates[k][0] is not None:
+            cost, unit = rates[k]
+            u = unit.lower()
+            per = "per unit" if ("unit" in u or not u) else ("per pulse" if "pulse" in u else f"per {unit}")
+            return f"Rs {cost:g} {per}"
+    return "Not available - check with Facilities Team"
 
 
 def home_usage(home_data):
