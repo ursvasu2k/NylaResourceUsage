@@ -49,7 +49,8 @@ class AndroidCipher:
     AAD = b'nyla.saved-signin.v1'
 
     def __init__(self):
-        from jnius import autoclass
+        from jnius import autoclass, cast
+        self.cast = cast
         self.Cipher = autoclass('javax.crypto.Cipher')
         self.GCM = autoclass('javax.crypto.spec.GCMParameterSpec')
         self.Generator = autoclass('javax.crypto.KeyGenerator')
@@ -76,20 +77,21 @@ class AndroidCipher:
             builder.setEncryptionPaddings(['NoPadding'])
             builder.setRandomizedEncryptionRequired(True)
             generator = self.Generator.getInstance('AES', 'AndroidKeyStore')
-            generator.init(builder.build())
+            generator.init(self.cast('java.security.spec.AlgorithmParameterSpec', builder.build()))
             generator.generateKey()
         return self.keys.getKey(self.ALIAS, None)
 
     def seal(self, plain):
         cipher = self.Cipher.getInstance('AES/GCM/NoPadding')
-        cipher.init(1, self._key(create=True))
+        cipher.init(1, self.cast('java.security.Key', self._key(create=True)))
         cipher.updateAAD(self._java_bytes(self.AAD))
         encrypted = self._bytes(cipher.doFinal(self._java_bytes(plain)))
         return self._bytes(cipher.getIV()), encrypted
 
     def open(self, iv, encrypted):
         cipher = self.Cipher.getInstance('AES/GCM/NoPadding')
-        cipher.init(2, self._key(), self.GCM(128, self._java_bytes(iv)))
+        parameters = self.cast('java.security.spec.AlgorithmParameterSpec', self.GCM(128, self._java_bytes(iv)))
+        cipher.init(2, self.cast('java.security.Key', self._key()), parameters)
         cipher.updateAAD(self._java_bytes(self.AAD))
         return self._bytes(cipher.doFinal(self._java_bytes(encrypted)))
 
