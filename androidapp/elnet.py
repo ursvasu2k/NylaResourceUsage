@@ -74,6 +74,12 @@ class Client:
         return self._post("BillingDetails",
                           {"MeterID": self.meter_id, "BillMonth": month, "BillYear": year}, auth=True)
 
+    def resources(self, period_code: int = 7) -> dict:
+        # Type 2 = digital resources (gas / water). Mirrors the v3 trend request.
+        return self._post("GetResourcesDetails",
+                          {"MeterID": self.meter_id, "UserId": self.user_id, "Type": 2,
+                           "Input": period_code, "StartDate": "", "EndDate": ""}, auth=True)
+
 
 # --- tolerant parsing (mirrors nyla_audit.multi, trimmed) --------------------
 def _num(v):
@@ -112,3 +118,44 @@ def parse_bill(raw):
 
 def prev_month(y, m):
     return (y - 1, 12) if m == 1 else (y, m - 1)
+
+
+def home_usage(home_data):
+    """Today's and this-month's usage (kWh units) + fixed charges, from HomeData.
+
+    The home screen reports CurrentDay_*/CurrentMonth_* as kWh units (verified
+    against the app); it carries no per-source rupee charge.
+    """
+    g = _get
+    return {
+        "day_eb": _num(g(home_data, "CurrentDay_EB")),
+        "day_dg": _num(g(home_data, "CurrentDay_DG")),
+        "month_eb": _num(g(home_data, "CurrentMonth_EB")),
+        "month_dg": _num(g(home_data, "CurrentMonth_DG")),
+        "fixed_month": _num(g(home_data, "FixedChargesMonth")),
+        "fixed_today": _num(g(home_data, "FixedChargesToday")),
+    }
+
+
+def resource_totals(raw):
+    """Return (names, totals) for digital inputs (gas/water).
+
+    totals[name] is the summed reading, or None when the server returned no
+    usable value for that input.
+    """
+    d = _get(raw, "Data") if isinstance(_get(raw, "Data"), dict) else raw
+    defs = _get(d, "DigitalInputs") or []
+    names = [str(_get(x, "Name") or f"Input {i + 1}") for i, x in enumerate(defs)]
+    totals = {n: None for n in names}
+    rows = _get(d, "Resources") or []
+    for row in rows if isinstance(rows, list) else []:
+        vals = _get(row, "Value")
+        if not isinstance(vals, list):
+            continue
+        for i, v in enumerate(vals):
+            if i >= len(names):
+                continue
+            val = _num(_get(v, "DIValue", "DI")) if isinstance(v, dict) else _num(v)
+            if val is not None:
+                totals[names[i]] = (totals[names[i]] or 0) + val
+    return names, totals
