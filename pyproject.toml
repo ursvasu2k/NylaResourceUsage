@@ -7,7 +7,7 @@ name = "nyla-audit"
 version = "0.1.0"
 description = "Read-only audit of ELNet PPS prepaid meter deductions (EB/DG) for a single flat"
 requires-python = ">=3.11"
-dependencies = ["cryptography>=41"]
+dependencies = ["cryptography>=41", "tzdata; platform_system == 'Windows'"]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
