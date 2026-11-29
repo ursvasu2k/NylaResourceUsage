@@ -118,6 +118,34 @@ def _load_probe_dir(path: str) -> dict:
     return data
 
 
+def _bill_trend(client, cfg, y: int, m: int, n: int) -> int:
+    from . import multi
+    from .elnet_api import prev_month
+    rows = []
+    for _ in range(n):
+        try:
+            b = multi.parse_bill(client.bill(y, m))
+        except ELNetError:
+            b = None
+        if b:
+            rows.append((f"{y}-{m:02d}", b))
+        y, m = prev_month(y, m)
+    if not rows:
+        print("no bills returned", file=sys.stderr)
+        return 1
+    rows.reverse()
+    print(f"{'Month':9} {'EB Rs':>10} {'DG Rs':>9} {'Others Rs':>11} {'Total Rs':>10} {'Others%':>8}")
+    for label, b in rows:
+        pct = (100 * b.cost_others / b.total) if b.total else 0
+        print(f"{label:9} {b.cost_eb:>10.2f} {b.cost_dg:>9.2f} {b.cost_others:>11.2f} "
+              f"{b.total:>10.2f} {pct:>7.0f}%")
+    others = [b.cost_others for _, b in rows]
+    print(f"\n'Others' ranges Rs {min(others):.2f}-{max(others):.2f} across {len(rows)} months "
+          f"with no itemisation. Ask the committee for the split (water, gas, maintenance, "
+          f"common-area, fixed charges) and the basis for each.")
+    return 0
+
+
 def cmd_bill(cfg: Config, store: Store, args) -> int:
     from datetime import date
     from .elnet_api import prev_month
@@ -133,6 +161,10 @@ def cmd_bill(cfg: Config, store: Store, args) -> int:
     else:
         t = date.today()
         y, m = prev_month(t.year, t.month)  # default: last month
+
+    if args.months and args.months > 1:
+        return _bill_trend(client, cfg, y, m, args.months)
+
     try:
         raw = client.bill(y, m)
     except ELNetError as err:
@@ -145,16 +177,37 @@ def cmd_bill(cfg: Config, store: Store, args) -> int:
     if not b:
         print(json.dumps(raw, indent=2))
         return 0
-    eb_rate, dg_rate = 8.5, 40.0
-    t = cfg.tariffs[-1]
-    eb_rate, dg_rate = t.eb_rate, t.dg_rate
+    # Prefer the server's own tariff; fall back to config. Also show the rate
+    # the bill *implies* (charge / units), which is what actually matters.
+    from . import multi
+    eb_rate = dg_rate = None
+    try:
+        tariff = multi.parse_tariff(client.tariff())
+        eb_rate, dg_rate = tariff.rate("EB", "Grid", "Mains"), tariff.rate("DG", "Generator")
+    except ELNetError:
+        pass
+    if eb_rate is None:
+        eb_rate = cfg.tariffs[-1].eb_rate
+    if dg_rate is None:
+        dg_rate = cfg.tariffs[-1].dg_rate
+
+    def line(label, units, cost, rate):
+        implied = (cost / units) if units else 0.0
+        note = ""
+        if units and rate and abs(implied - rate) > 0.05:
+            note = f"  !! implied Rs {implied:.2f}/unit vs tariff Rs {rate:.2f}"
+        elif units:
+            note = f"  (Rs {implied:.2f}/unit)"
+        print(f"  {label:9}: {units:.2f} units  charged Rs {cost:.2f}{note}")
+
     print(f"Bill {b.month or f'{y}-{m:02d}'}")
-    print(f"  EB (grid): {b.cons_eb:.2f} units  charged Rs {b.cost_eb:.2f}  (units x {eb_rate} = Rs {b.cons_eb*eb_rate:.2f})")
-    print(f"  DG       : {b.cons_dg:.2f} units  charged Rs {b.cost_dg:.2f}  (units x {dg_rate} = Rs {b.cons_dg*dg_rate:.2f})")
+    line("EB (grid)", b.cons_eb, b.cost_eb, eb_rate)
+    line("DG", b.cons_dg, b.cost_dg, dg_rate)
     if b.cost_solar:
-        print(f"  Solar    : {b.cons_solar:.2f} units  charged Rs {b.cost_solar:.2f}")
+        line("Solar", b.cons_solar, b.cost_solar, 0)
     if b.cost_others:
-        print(f"  OTHERS   : Rs {b.cost_others:.2f}   <-- not tied to EB/DG/Solar; ask what this is")
+        pct = (100 * b.cost_others / b.total) if b.total else 0
+        print(f"  OTHERS   : Rs {b.cost_others:.2f}   <-- {pct:.0f}% of the bill, NO breakdown; demand itemisation")
     print(f"  TOTAL    : Rs {b.total:.2f}")
     if b.pdf_url:
         print(f"  PDF      : {b.pdf_url}")
@@ -219,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     bl = sub.add_parser("bill", help="fetch and itemise a monthly bill (default: last month)")
     bl.add_argument("--year", type=int)
     bl.add_argument("--month", type=int)
+    bl.add_argument("--months", type=int, help="show a trend of the last N months")
     bl.add_argument("--out", help="also save the raw bill JSON here")
 
     rp = sub.add_parser("report", help="consolidated gas/water/power usage and charges")
