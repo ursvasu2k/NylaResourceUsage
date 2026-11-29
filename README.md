@@ -75,7 +75,49 @@ nyla-audit infer-rates          # needs ~a week of daily readings with varying u
 - **Plain `http://` servers send your password unencrypted.** The tool warns you if the server URL starts with `http://`. Raise this with your facility manager.
 - **A flag is evidence to ask about, not proof of overcharging.** The meter, the server and the app can each lag. Take a run of consistent gaps to the facility manager or the RWA, along with the CSV.
 
-### Tests
+## Consolidated gas / water / power report
+
+The ELNet server exposes far more than the app shows. Decompiling the app
+revealed read-only endpoints for per-utility consumption and charges:
+
+- `HomeData` – today's and this month's EB/DG units, fixed charges, balance, current mode.
+- `BillingDetails` – monthly `Consumption{EB,DG,Solar}`, `Cost{EB,DG,Solar,Others}`, meter readings, total, PDF URL.
+- `TariffMaster` / `SlabDetails` – the rate card, so every charge can be recomputed.
+- `GetEnergyDashboard(InCost)` – EB/DG time series in units and rupees.
+- `GetResourcesDetails(InCost)` – water and gas (carried as "digital inputs"), units and rupees.
+- `DeductionOption` – the per-deduction ledger.
+
+### First run: discover the real responses
+
+The exact JSON field spellings and period codes are reconstructed from the APK
+but not yet confirmed against a live server. Capture them once:
+
+```bash
+nyla-audit probe --out probe/      # read-only; writes raw JSON per endpoint
+```
+
+`probe` only calls read endpoints. State-changing ones (relays, power on/off,
+orders, password) are refused by the tool. Review the files under `probe/`
+before sharing them (they contain your flat's data).
+
+### Build the report
+
+```bash
+nyla-audit report --probe-dir probe/ --html usage.html   # from saved JSON
+nyla-audit report --html usage.html                      # or fetch live
+```
+
+The report shows, per utility (Power EB/AC, Power DG/DC, Water, Gas) and period
+(today, month, bill), the **units**, the **charge**, and an independent
+**units × tariff** recompute. Rows are flagged when the charge doesn't match the
+tariff (`CHARGE_MISMATCH`) or when the bill carries an unexplained `Others`
+amount (`UNEXPLAINED_OTHERS`) — the two places a markup would hide.
+
+If a column is empty or a row looks wrong, the field name or period code differs
+on your server; send the `probe/` JSON (password redacted) and the parsers in
+`nyla_audit/multi.py` can be adjusted.
+
+## Tests
 
 ```bash
 python -m pytest -q
