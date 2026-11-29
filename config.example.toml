@@ -1,0 +1,27 @@
+# Copy to config.toml (git-ignored) and fill in.
+#
+# Secrets are NOT stored here. Set them as environment variables:
+#   NYLA_PASSWORD  - your ELNet app password
+#   NYLA_AES_KEY   - the app's request-encryption key (32 chars)
+#   NYLA_AES_IV    - the app's request-encryption IV (16 chars)
+# The key/IV are documented in custom_components/elmeasure/const.py of
+# https://github.com/dreadedlama/elmeasure (unofficial).
+
+[server]
+# Same value as the app's MyAccount -> server setting (IP:port or URL).
+base_url = "http://YOUR-SERVER:8091"
+username = "YOUR-LOGIN-ID"  # your flat / login ID
+
+[audit]
+timezone = "Asia/Kolkata"
+tolerance_rupees = 2.0      # per day; differences below this are ignored
+db_path = "nyla_audit.sqlite3"
+
+# Published tariff, one block per change. Keep old blocks: the audit prices
+# each day with the tariff in force on that day.
+# Values below are placeholders - replace with what your FM has published.
+[[tariff]]
+effective_from = 2026-01-01
+eb_rate = 8.24              # Rs per grid kWh
+dg_rate = 30.0              # Rs per DG kWh
+fixed_per_day = { maintenance = 0.0, common_area = 0.0 }

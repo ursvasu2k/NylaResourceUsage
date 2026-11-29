@@ -1,0 +1,8 @@
+config.toml
+*.sqlite3
+*.html
+*.csv
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
