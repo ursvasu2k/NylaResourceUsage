@@ -1,14 +1,43 @@
 """Tenant-friendly presentation and calculations, independent of Kivy."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from decimal import Decimal, ROUND_HALF_UP
 
 from elnet import _get, _num, rate_line
 
 UNKNOWN = 'Not shared by the server'
 
 
+def community_now():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30)))
+
+
 def money(n):
-    return UNKNOWN if n is None else f'Rs {n:,.2f}'
+    return UNKNOWN if n is None else f'Rs {Decimal(str(n)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP):,.2f}'
+
+
+def cost(units, price):
+    return None if units is None or price is None else float(Decimal(str(units))*Decimal(str(price)))
+
+
+def period_start(today, period):
+    return today if period == 'day' else today-timedelta(days=today.weekday()) if period == 'week' else today.replace(day=1)
+
+
+def month_bounds(year, month):
+    first = date(year, month, 1)
+    next_month = date(year+1, 1, 1) if month == 12 else date(year, month+1, 1)
+    return first, next_month-timedelta(days=1)
+
+
+def bill_month_matches(label, year, month):
+    for fmt in ('%b-%y', '%b-%Y', '%B %Y', '%Y-%m'):
+        try:
+            parsed = datetime.strptime(label, fmt)
+            return (parsed.year, parsed.month) == (year, month)
+        except ValueError:
+            pass
+    return False
 
 
 def account_key(server, user):
@@ -97,29 +126,30 @@ def rate(rates, *names):
 def comparison(charged, expected):
     if charged is None or expected is None:
         return 'Cannot check yet'
-    delta = round(round(charged, 2)-round(expected, 2), 2)
+    cents = lambda n: Decimal(str(n)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+    delta = cents(charged)-cents(expected)
     if delta == 0:
         return 'Matches the estimate'
     direction = 'more' if delta > 0 else 'less'
-    small = ' (within Rs 1 rounding allowance)' if abs(delta) <= 1 else ''
+    small = ' (small difference; check rounding)' if abs(delta) <= 1 else ''
     return f'{money(abs(delta))} {direction} than estimated{small}'
 
 
 def power_rows(data, period):
     today = data['today']
-    start = today if period == 'day' else today-timedelta(days=today.weekday()) if period == 'week' else today.replace(day=1)
+    start = period_start(today, period)
     usage, rates = data['usage'], data['rates']
     rows = []
     for code, label, aliases in [('eb', 'Regular electricity (Grid)', ('grid', 'eb', 'mains')),
                                  ('dg', 'Backup electricity (Generator)', ('dg', 'generator', 'diesel'))]:
         points = data['power_points'].get(code, {})
-        units = total(points, start, today)
         prefix = 'day' if period == 'day' else 'month'
-        if period != 'week' and units is None:
-            units = usage.get(prefix+'_'+code)
+        # Match units and money from the SAME HomeData response. Trend history
+        # is a separate request and may have a different update time/precision.
+        units = usage.get(prefix+'_'+code) if period != 'week' else total(points, start, today)
         charged = usage.get(prefix+'_'+code+'_charge') if period != 'week' else total(data['power_cost_points'].get(code, {}), start, today)
         price = rate(rates, *aliases)
-        expected = units*price if units is not None and price is not None and data.get('flat_rate_confirmed') else None
+        expected = cost(units, price) if data.get('flat_rate_confirmed') else None
         rows.append((label, [('Used', UNKNOWN if units is None else f'{units:,.3f} electricity units (kWh)'),
                              ('Price for 1 unit', money(price)), ('Expected cost', money(expected) if expected is not None else 'Not enough information to calculate'),
                              ('Amount charged', money(charged)), ('Difference', comparison(charged, expected))]))
@@ -128,7 +158,7 @@ def power_rows(data, period):
 
 def resource_rows(data, period):
     today = data['today']
-    start = today if period == 'day' else today-timedelta(days=today.weekday()) if period == 'week' else today.replace(day=1)
+    start = period_start(today, period)
     rows = []
     for name in ('gas', 'water'):
         count = total(data['resource_points'].get(name, {}), start, today)
@@ -136,7 +166,7 @@ def resource_rows(data, period):
         price = rate(data['rates'], name)
         unit = data['rates'].get(name, (None, ''))[1].casefold()
         # The server exposes DI counts, not a verified physical volume.
-        expected = count*price if count is not None and price is not None and unit == 'pulse' and gap is None else None
+        expected = cost(count, price) if count is not None and count >= 0 and price is not None and price >= 0 and unit == 'pulse' and gap is None else None
         charged = total(data['resource_cost_points'].get(name, {}), start, today)
         used = UNKNOWN if count is None else f'{count:,.0f} meter counts'
         if gap:
@@ -145,6 +175,70 @@ def resource_rows(data, period):
                   ('Expected cost', 'Not calculated — readings may be missing' if gap else money(expected) if expected is not None else 'Not enough information to calculate'),
                   ('Amount charged', money(charged)), ('Difference', 'Cannot check — readings may be missing' if gap else comparison(charged, expected))]
         rows.append((name.title(), values))
+    return rows
+
+
+def remaining_deduction(total_deducted, grid, generator, solar, fixed):
+    """A remainder needs a confirmed SAME-PERIOD total and every known charge.
+
+    A current balance, a balance drop, or estimated gas/water costs are never
+    passed off as the total deduction. Negative results remain visible.
+    """
+    amounts = [total_deducted, grid, generator, solar, fixed]
+    if any(_num(n) is None for n in amounts):
+        return None
+    return float(Decimal(str(total_deducted))-sum((Decimal(str(n)) for n in amounts[1:]), Decimal(0)))
+
+
+def deduction_check(data, period):
+    prefix = 'day' if period == 'day' else 'month'
+    usage = data['usage']
+    if period == 'week':
+        first = period_start(data['today'], period)
+        grid, dg = [total(data['power_cost_points'].get(k, {}), first, data['today']) for k in ('eb', 'dg')]
+        solar = fixed = None
+    else:
+        grid, dg, solar = [usage.get(prefix+'_'+k+'_charge') for k in ('eb', 'dg', 'solar')]
+        fixed = usage.get('fixed_today' if period == 'day' else 'fixed_month')
+    # ELNetPPS v3 HomeData has no confirmed all-utilities daily/monthly total.
+    # Only a verified adapter may populate this by period; never use MeterBal.
+    deducted = data.get('deduction_totals', {}).get(period)
+    remaining = remaining_deduction(deducted, grid, dg, solar, fixed)
+    electricity = None if grid is None or dg is None else grid+dg
+    known = None if solar is None or fixed is None else solar+fixed
+    rows = [('Total deducted for this period', money(deducted)),
+            ('Grid electricity charged', money(grid)), ('Generator electricity charged', money(dg)),
+            ('Grid + generator charged', money(electricity)), ('Other known charges', money(known)),
+            ('Remaining deduction', money(remaining) if remaining is not None else 'Cannot calculate — the total or a charge is missing')]
+    return rows, remaining
+
+
+def resource_estimates(points, rates, first, last, gaps):
+    result = {}
+    for name in ('gas', 'water'):
+        count = total(points.get(name, {}), first, last)
+        price, unit = rates.get(name, (None, ''))
+        gap = gap_for(gaps, first, last) if name == 'water' else None
+        expected = cost(count, price) if count is not None and count >= 0 and price is not None and price >= 0 and unit.casefold() == 'pulse' and not gap else None
+        if gap:
+            explanation = 'Cannot estimate — water readings may be missing'
+        elif expected is None:
+            explanation = 'Cannot estimate — readings or a price are missing'
+        else:
+            explanation = f'{count:,.0f} counts × Rs {price:g} = {money(expected)} (estimate)'
+        result[name] = (expected, explanation)
+    return result
+
+
+def others_rows(points, rates, first, last, gaps, charged, amount_label='Amount charged under Others'):
+    estimates = resource_estimates(points, rates, first, last, gaps)
+    gas, water = [estimates[k][0] for k in ('gas', 'water')]
+    expected = None if gas is None or water is None else float(Decimal(str(gas))+Decimal(str(water)))
+    rows = [(amount_label, money(charged)),
+            ('Gas — estimated cost', estimates['gas'][1]),
+            ('Water — estimated cost', estimates['water'][1]),
+            ('Gas + water — estimated total', money(expected) if expected is not None else 'Cannot calculate the full estimate'),
+            ('Difference from that estimate', comparison(charged, expected))]
     return rows
 
 

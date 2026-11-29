@@ -48,6 +48,11 @@ jobs:
           path: androidapp/.buildozer
           key: p4abuild-${{ hashFiles('androidapp/buildozer.spec') }}
           restore-keys: p4abuild-
+      - name: Keep the test-app signing certificate across builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: nyla-debug-signing-v1
       - name: Build debug APK
         working-directory: androidapp
         run: |

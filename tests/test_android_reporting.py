@@ -12,7 +12,8 @@ import reporting as r
 
 TODAY = date(2026, 11, 29)
 HOME = {'kWhRecToday': 2, 'kWhDelToday': 0, 'kWhRecMonth': 100, 'kWhDelMonth': 1,
-        'CurrentDay_EB': 17, 'CurrentDay_DG': 0, 'CurrentMonth_EB': 850, 'CurrentMonth_DG': 40}
+        'CurrentDay_EB': 17, 'CurrentDay_DG': 0, 'CurrentMonth_EB': 850, 'CurrentMonth_DG': 40,
+        'CurrentDay_Solar': 0, 'CurrentMonth_Solar': 0, 'FixedChargesToday': 0, 'FixedChargesMonth': 0}
 RATES = {'grid': (8.5, '1 Unit'), 'dg': (40, '1 Unit'), 'gas': (1.792, 'Pulse'), 'water': (0.014, 'Pulse')}
 
 
@@ -63,6 +64,106 @@ def test_daily_and_monthly_electricity_costs_use_the_right_fields():
 def test_week_does_not_reuse_month_or_day_charge():
     values = dict(r.power_rows(data(), 'week')[0][1])
     assert values['Amount charged'] == r.UNKNOWN
+
+
+def test_electricity_units_and_charges_come_from_the_same_home_response():
+    d = data()
+    d['power_points'] = {'eb': {TODAY: 99}}
+    values = dict(r.power_rows(d, 'day')[0][1])
+    assert values['Used'].startswith('2.000')
+    assert values['Expected cost'] == values['Amount charged'] == 'Rs 17.00'
+
+
+def test_remainder_is_not_automatically_a_gas_water_charge():
+    assert r.remaining_deduction(120, 30, 80, 0, 0) == 10
+    assert r.remaining_deduction(120, 30, 80, 0, 5) == 5
+    assert r.remaining_deduction(100, 30, 80, 0, 0) == -10
+    assert r.remaining_deduction(None, 30, 80, 0, 0) is None
+    assert r.remaining_deduction(120, 30, None, 0, 0) is None
+    assert r.remaining_deduction(120, 30, 80, None, 0) is None
+
+
+def test_balance_and_estimates_are_not_a_total_daily_deduction():
+    d = data()
+    d['balance'] = 120
+    rows, remaining = r.deduction_check(d, 'day')
+    assert remaining is None
+    assert dict(rows)['Total deducted for this period'] == r.UNKNOWN
+    assert dict(rows)['Grid + generator charged'] == 'Rs 17.00'
+    d['deduction_totals'] = {'day': 120}
+    assert r.deduction_check(d, 'day')[1] == 103
+    assert r.deduction_check(d, 'month')[1] is None
+
+
+def test_others_breakdown_uses_the_entire_bill_month_and_keeps_paise():
+    first, last = r.month_bounds(2026, 10)
+    points = {'gas': {first+timedelta(days=i): (665 if i == 0 else 0) for i in range(31)},
+              'water': {first+timedelta(days=i): (13009 if i == 0 else 0) for i in range(31)}}
+    rows = dict(r.others_rows(points, RATES, first, last, [], 1373.80))
+    assert 'Rs 1,191.68' in rows['Gas — estimated cost']
+    assert 'Rs 182.13' in rows['Water — estimated cost']
+    assert rows['Gas + water — estimated total'] == 'Rs 1,373.81'
+    assert rows['Amount charged under Others'] == 'Rs 1,373.80'
+    assert 'Rs 0.01 less' in rows['Difference from that estimate']
+    points['water'].pop(last)
+    rows = dict(r.others_rows(points, RATES, first, last, [], 1373.80))
+    assert 'Cannot calculate' in rows['Gas + water — estimated total']
+    assert rows['Difference from that estimate'] == 'Cannot check yet'
+
+
+def test_others_cannot_assign_the_remainder_to_missing_water():
+    d = data()
+    first = r.period_start(TODAY, 'week')
+    rows = dict(r.others_rows(d['resource_points'], RATES, first, TODAY, d['water_gaps'], 10))
+    assert 'Rs 10.00' == rows['Amount charged under Others']
+    assert 'readings may be missing' in rows['Water — estimated cost']
+    assert rows['Difference from that estimate'] == 'Cannot check yet'
+    assert 'Rs 0.00' not in rows['Water — estimated cost']
+
+
+def test_count_estimate_requires_a_pulse_rate_and_month_bounds_handle_leap_year():
+    first, last = r.month_bounds(2024, 2)
+    assert last == date(2024, 2, 29)
+    points = {'gas': {first: 10}, 'water': {first: 10}}
+    estimates = r.resource_estimates(points, {'gas': (1, 'm3'), 'water': (.014, 'Pulse')}, first, first, [])
+    assert estimates['gas'][0] is None
+    assert estimates['water'][0] == .14
+    assert r.bill_month_matches('Oct-26', 2026, 10)
+    assert not r.bill_month_matches('Sep-26', 2026, 10)
+    assert not r.bill_month_matches('Unclear date', 2026, 10)
+
+
+def test_historical_breakdown_requests_the_bill_month_not_the_current_month():
+    from types import SimpleNamespace
+    calls = []
+    class FakeClient:
+        def __init__(self, *args): pass
+        def login(self): pass
+        def home(self): return {'Data': HOME}
+        def tariff(self): return {'Data': []}
+        def slabs(self): return {'Data': {'IsSlabAvailable': False}}
+        def bill(self, year, month):
+            return {'Data': {'BillingMonth': 'Oct-26', 'TotalAmount': 500,
+                             'Cost': {'EB': 300, 'DG': 100, 'Others': 100}}}
+        def resources(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get('in_cost'): raise elnet.ELNetError('HTTP 405')
+            first, last = date.fromisoformat(kwargs['start']), date.fromisoformat(kwargs['end'])
+            raw = sample()
+            raw['Data']['Resources'] = [{'Axis': f'{(first+timedelta(days=i)).day:02}',
+                 'Value': [{'DIName': 'DI1', 'DIValue': 2}, {'DIName': 'DI2', 'DIValue': 10}]}
+                 for i in range((last-first).days+1)]
+            raw['_nyla_query'].update(StartDate=kwargs['start'], EndDate=kwargs['end'])
+            return raw
+    module = SimpleNamespace(Client=FakeClient, **{n: getattr(elnet, n) for n in
+                             ('ELNetError', '_get', '_num', 'home_usage', 'tariff_rates', 'prev_month', 'parse_bill')})
+    fetch = load_main_function('fetch', {'MONTHS': 12, 'date': date, 'timedelta': timedelta, 'elnet': module, 'report': r})
+    d = fetch('http://example.test', 'dummy', 'dummy', months=1, today=TODAY)
+    bill = d['rows'][0]
+    assert bill['start'] == date(2026, 10, 1) and bill['end'] == date(2026, 10, 31)
+    assert len(bill['resource_points']['water']) == 31
+    assert any(c['start'] == '2026-10-01' and c['end'] == '2026-10-31' for c in calls)
+    assert d['deduction_totals'] == {}
 
 
 def test_water_gap_starts_after_last_positive_and_suppresses_zero_estimate():

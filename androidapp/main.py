@@ -8,8 +8,11 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
-from kivy.graphics import Color, Rectangle
+from kivy.graphics import Color, Rectangle, ScissorPush, ScissorPop
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.effects.scroll import ScrollEffect
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
@@ -66,20 +69,83 @@ class Table(BoxLayout):
         self.add_widget(row)
 
 
+class ReportScrollView(ScrollView):
+    """Clip this untransformed report pane without Android stencil redraws.
+
+    ScrollView's default StencilView canvas was intermittently drawing report
+    content across the fixed controls on the tested phone. Use a rectangular
+    scissor for this pane instead; keep ScrollView's input and scrolling logic.
+    This pane must remain directly in window coordinates (no rotated/scaled
+    parents). The pinned Kivy version puts its stencil and bars in before/after.
+    """
+    def __init__(self, **kwargs):
+        super().__init__(do_scroll_x=False, effect_cls=ScrollEffect,
+                         always_overscroll=False, **kwargs)
+        self.canvas.before.clear()
+        self.canvas.after.clear()
+        with self.canvas.before:
+            self.clip = ScissorPush(x=0, y=0, width=0, height=0)
+        with self.canvas.after:
+            self.bar_color_instruction = Color(*MUTED[:3], 0.45)
+            self.bar = Rectangle()
+            ScissorPop()
+        self.bind(pos=self._clip, size=self._clip, scroll_y=self._clip, viewport_size=self._clip)
+        self._clip()
+
+    def _clip(self, *_):
+        self.clip.x, self.clip.y = round(self.x), round(self.y)
+        self.clip.width, self.clip.height = max(0, round(self.width)), max(0, round(self.height))
+        offset, fraction = self.vbar
+        self.bar.pos = (self.right-dp(3), self.y+self.height*offset)
+        self.bar.size = (dp(2), self.height*fraction if self.viewport_size[1] > self.height else 0)
+
+
+class ReportShell(FloatLayout):
+    """Fixed, opaque navigation painted after the scrolling report."""
+    def __init__(self, header, content, footer, **kwargs):
+        super().__init__(**kwargs)
+        self.header, self.content, self.footer = header, content, footer
+        for widget in (header, content, footer):
+            widget.size_hint = (None, None)
+        # Draw the controls last, with their own background as a second guard.
+        self.add_widget(content)
+        for widget in (header, footer):
+            with widget.canvas.before:
+                Color(*BG_PAGE)
+                rect = Rectangle(pos=widget.pos, size=widget.size)
+            widget.bind(pos=lambda w, *_args, r=rect: setattr(r, 'pos', w.pos),
+                        size=lambda w, *_args, r=rect: setattr(r, 'size', w.size))
+            self.add_widget(widget)
+        self.bind(pos=self._arrange, size=self._arrange)
+        header.bind(minimum_height=self._arrange)
+        self._arrange()
+
+    def _arrange(self, *_):
+        pad, gap = dp(14), dp(8)
+        width = max(0, self.width-2*pad)
+        self.header.width = self.footer.width = self.content.width = width
+        self.header.height = self.header.minimum_height
+        self.header.pos = (self.x+pad, self.top-pad-self.header.height)
+        self.footer.pos = (self.x+pad, self.y+pad)
+        self.content.pos = (self.x+pad, self.footer.top+gap)
+        self.content.height = max(0, self.header.y-gap-self.content.y)
+
+
 def fetch(server, username, password, months=MONTHS, today=None, known_since=None):
-    today = today or date.today()
+    today = today or report.community_now().date()
     client = elnet.Client(server, username, password)
     client.login()
     result = {'today': today, 'balance': None, 'mode': 'Not shared', 'usage': {},
               'rows': [], 'rates': {}, 'power_points': {}, 'power_cost_points': {},
               'resource_points': {}, 'resource_cost_points': {}, 'water_gaps': [],
-              'flat_rate_confirmed': False, 'messages': []}
+              'flat_rate_confirmed': False, 'messages': [], 'deduction_totals': {}}
     try:
         home = elnet._get(client.home(), 'Data') or {}
         result['balance'] = elnet._num(elnet._get(home, 'MeterBal', 'Balance'))
         mode = elnet._num(elnet._get(home, 'EBDGStatus'))
         result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator'}.get(mode, 'Not shared')
         result['usage'] = elnet.home_usage(home)
+        result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M %p IST')
     except elnet.ELNetError:
         result['messages'].append('The latest electricity reading could not be loaded.')
     try:
@@ -111,6 +177,16 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
             bill = elnet.parse_bill(client.bill(y, m))
             if bill:
                 bill['month'] = bill['month'] or f'{y}-{m:02d}'
+                bill['resource_points'] = {}
+                if report.bill_month_matches(bill['month'], y, m):
+                    bill['start'], bill['end'] = report.month_bounds(y, m)
+                    try:
+                        history = client.resources(period_code=1, start=bill['start'].isoformat(),
+                                                   end=bill['end'].isoformat(), resource_type=2)
+                        bill['resource_points'] = report.dated_resources(history)
+                    except elnet.ELNetError:
+                        pass
+                bill['water_gaps'] = report.water_gaps(bill['resource_points'].get('water', {}), known_since)
                 result['rows'].append(bill)
         except elnet.ELNetError:
             pass
@@ -191,14 +267,17 @@ class Nyla(App):
             except (OSError, ValueError):
                 pass
         self.root.clear_widgets()
-        self.root.add_widget(wrap_label(f"Prepaid balance: {report.money(data['balance'])}\nPower now: {data['mode']}", font=15, bold=True))
-        nav = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(3))
+        header = self._col()
+        header.add_widget(wrap_label(f"Prepaid balance: {report.money(data['balance'])}\nPower now: {data['mode']}", font=15, bold=True))
+        nav = GridLayout(cols=2, size_hint_y=None, height=dp(96), spacing=dp(4))
         for key, label in [('overview', 'Usage & costs'), ('water', 'Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
             nav.add_widget(self.button(label, lambda _w, k=key: self._show(k)))
-        self.root.add_widget(nav)
-        self.content = ScrollView()
-        self.root.add_widget(self.content)
-        self.root.add_widget(self.button('Sign out', self._logout))
+        header.add_widget(nav)
+        self.content = ReportScrollView()
+        footer = self.button('Sign out', self._logout)
+        # The login root remains stable; this child owns the fixed report panes.
+        self.shell = ReportShell(header, self.content, footer)
+        self.root.add_widget(self.shell)
         self.period = 'month'
         self._show('overview')
 
@@ -213,11 +292,15 @@ class Nyla(App):
         return box
 
     def _show(self, key):
+        if self.content.effect_y:
+            self.content.effect_y.cancel()
+            self.content.effect_y.velocity = 0
         self.content.clear_widgets()
         box = self._col()
         {'overview': self._overview, 'water': self._water, 'bills': self._bills, 'rates': self._rates}[key](box)
         self.content.add_widget(box)
         self.content.scroll_y = 1
+        Clock.schedule_once(lambda _dt: setattr(self.content, 'scroll_y', 1), 0)
 
     def _card(self, box, title, values, warning=False):
         box.add_widget(wrap_label(title, bold=True, font=17, color=BROWN if warning else INK))
@@ -238,16 +321,23 @@ class Nyla(App):
             controls.add_widget(self.button(label, lambda _w, k=key: self._period(k)))
         box.add_widget(controls)
         today = self.data['today']
-        start = today if self.period == 'day' else today-timedelta(days=today.weekday()) if self.period == 'week' else today.replace(day=1)
+        start = report.period_start(today, self.period)
         box.add_widget(wrap_label(f'{start:%d %b %Y} to {today:%d %b %Y}', color=MUTED))
+        if self.data.get('home_checked'):
+            box.add_widget(wrap_label('Electricity and balance checked: '+self.data['home_checked'], color=MUTED, font=12))
         self._warning(box, start, today)
+        deductions, remainder = report.deduction_check(self.data, self.period)
+        self._card(box, 'Where did my balance go?', deductions)
+        box.add_widget(wrap_label('Remaining deduction = total deducted minus grid, generator and other known charges. It may include gas, water or other fees. A balance by itself is not the total deducted. The server has not shared an all-utilities total for this period.', color=MUTED, font=12))
         for name, values in report.power_rows(self.data, self.period):
             self._card(box, name, values)
         for name, values in report.resource_rows(self.data, self.period):
             self._card(box, name, values, warning=name == 'Water' and bool(report.gap_for(self.data['water_gaps'], start, today)))
-        self._card(box, 'Other charges', [('Amount charged', 'Not shared for this period'),
-                    ('What it includes', 'Ask for a breakdown. It may include gas, water, maintenance or common-area charges.')])
-        box.add_widget(wrap_label('Expected cost means usage × the listed price. A difference needs an explanation; it does not prove overcharging. Gas/water estimates assume one meter count per price-list pulse. Confirm this with the facilities team. Water estimates are not shown for a possible reporting gap.', color=MUTED, font=12))
+        self._card(box, 'Others — estimated gas and water', report.others_rows(
+            self.data['resource_points'], self.data['rates'], start, today,
+            self.data['water_gaps'], remainder, amount_label='Remaining deduction (not itemized)'))
+        box.add_widget(wrap_label('These gas/water amounts are estimates, not separate confirmed deductions. If a remaining deduction is available, compare it here; do not assume all of it is gas and water. Ask for the charge breakdown and any fees.', color=MUTED, font=12))
+        box.add_widget(wrap_label('Expected cost means usage × the listed price. Electricity units and charges come from the same server response for Today/This month. The server rounds those units, so small paise differences can occur. Weekly amounts need separate cost history. A difference does not prove overcharging. Gas/water estimates assume one meter count per price-list pulse. Confirm this with the facilities team. Water estimates are not shown for a possible reporting gap.', color=MUTED, font=12))
         for message in self.data['messages']:
             box.add_widget(wrap_label(message, color=MUTED, font=12))
 
@@ -287,12 +377,18 @@ class Nyla(App):
             detail.add_widget(wrap_label(f"Bill total: {report.money(bill['total'])}", bold=True))
             for code, label, aliases in [('eb', 'Regular electricity', ('grid', 'eb')), ('dg', 'Backup electricity', ('dg', 'generator'))]:
                 units = bill[code+'_units']; price = report.rate(self.data['rates'], *aliases)
-                expected = units*price if units is not None and price is not None and self.data['flat_rate_confirmed'] else None
+                expected = report.cost(units, price) if self.data['flat_rate_confirmed'] else None
                 self._card(detail, label, [('Used', report.UNKNOWN if units is None else f'{units:,.3f} electricity units'),
                     ('Expected at listed price', report.money(expected)), ('Amount charged', report.money(bill[code])),
                     ('Difference', report.comparison(bill[code], expected))])
-            self._card(detail, 'Other charges', [('Amount charged', report.money(bill['others'])),
-                ('What it includes', 'No breakdown was shared. Ask how much is gas, water, maintenance and any other service.')], warning=bool(bill['others']))
+            if bill.get('start') and bill.get('end'):
+                self._card(detail, 'Others — estimated gas and water', report.others_rows(
+                    bill.get('resource_points', {}), self.data['rates'], bill['start'], bill['end'],
+                    bill.get('water_gaps', []), bill['others']), warning=bool(bill['others']))
+            else:
+                self._card(detail, 'Other charges', [('Amount charged', report.money(bill['others'])),
+                    ('Gas and water estimate', 'Monthly readings could not be loaded')])
+            detail.add_widget(wrap_label('A close match suggests Others may be gas and water. It does not confirm the split. Estimates assume one reported count per price-list pulse. Ask the community manager for separate gas/water deductions and any extra fees.', color=MUTED, font=12))
             detail.add_widget(wrap_label('The expected amounts use the current listed prices. Confirm the prices for that bill month before deciding there is an extra charge. Other charges and calculated differences are separate; do not add them together.', color=MUTED, font=12))
         selector.bind(text=fill)
         box.add_widget(selector);box.add_widget(detail);fill(selector, selector.text)

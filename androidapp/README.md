@@ -11,7 +11,11 @@ Everyone signs in with their own flat ID and password. No password is saved.
 - **Water by day:** shows the server's daily counts. The last nonzero reading
   before a possible gap is green; suspected missing readings are yellow.
 - **Past bills:** separates regular electricity, generator electricity and
-  other charges. The figures keep their paise; missing amounts stay unknown.
+  other charges. Under **Others — estimated gas and water**, the app loads that
+  bill month's daily readings, multiplies by the current listed prices and
+  compares their total with the billed Others amount. These are estimates,
+  not confirmed separate gas/water deductions. Incomplete readings or a water
+  gap prevent a full estimate. The figures keep their paise.
 - **Prices:** shows the community's listed prices in one place.
 
 Regular electricity means grid power (EB). Backup electricity means generator
@@ -25,6 +29,26 @@ comes from the server. A difference is a question to investigate, not proof of
 an extra or dishonest charge. Check the approved prices, dates, taxes and
 fixed charges. A past bill is compared against the currently listed price,
 so confirm the price that applied during that month.
+
+**Where did my balance go?** shows server-reported grid and generator charges
+for the selected period. Today's and this month's electricity units and charges
+come from the same HomeData response, rather than mixing separately fetched
+trend readings with those amounts. HomeData rounds its units; small paise
+differences may result. The check shows when that response was retrieved.
+
+For a confirmed same-period total, remaining deduction is total deducted minus
+grid, generator, solar and fixed charges. For example, Rs 120 minus Rs 30 grid
+and Rs 80 generator leaves Rs 10 when the other known charges are zero. That
+Rs 10 is **not automatically a gas/water charge**: it may include other fees.
+Compare it with the gas/water estimates and request an itemized ledger.
+
+This community's verified HomeData, live-balance and deduction-option responses
+do not share an all-utilities daily deduction total. The app therefore leaves
+the total and remainder unknown. A current balance, estimated costs or a
+balance drop are not substituted for that total. Balance changes can also
+include top-ups, refunds and adjustments. Fixed navigation uses its own opaque
+pane and rectangular clipping for the report so scrolling cannot paint over
+the controls.
 
 ## Water readings that may be missing
 
@@ -51,6 +75,10 @@ when a reporting gap continues into the next month.
 The APK is signed with a debug certificate; it is not a Play Store release.
 An update needs the same signing certificate as the installed app. Do not
 uninstall the old app just to bypass a signature mismatch; investigate it first.
+The workflow caches its debug signing key separately for subsequent test
+builds. Cache removal can still change that key; a production release needs a
+separately managed release key. No signing key is committed or uploaded as an
+APK artifact.
 
 ## Build locally
 

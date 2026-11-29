@@ -170,7 +170,7 @@ def rate_line(rates, keys):
 
 
 def home_usage(home_data):
-    """Today's and this-month's usage (kWh units) + fixed charges, from HomeData.
+    """Usage and charged amounts from one HomeData response.
 
     The original APK uses kWhRec/Del for units and CurrentDay/Month for money.
     """
@@ -184,6 +184,8 @@ def home_usage(home_data):
         "day_dg_charge": _num(g(home_data, 'CurrentDay_DG')),
         "month_eb_charge": _num(g(home_data, 'CurrentMonth_EB')),
         "month_dg_charge": _num(g(home_data, 'CurrentMonth_DG')),
+        "day_solar_charge": _num(g(home_data, 'CurrentDay_Solar')),
+        "month_solar_charge": _num(g(home_data, 'CurrentMonth_Solar')),
         "fixed_month": _num(g(home_data, "FixedChargesMonth")),
         "fixed_today": _num(g(home_data, "FixedChargesToday")),
     }
