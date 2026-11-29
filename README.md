@@ -24,9 +24,12 @@ It also runs the reverse check (`infer-rates`). It fits your actual deductions t
 ```bash
 pip install -e '.[test]'
 cp config.example.toml config.toml        # then edit: server, login ID, tariff
-export NYLA_PASSWORD='...'                # your app password
-export NYLA_AES_KEY='...' NYLA_AES_IV='...'   # see config.example.toml
+export NYLA_PASSWORD='...'                # your app password (the only real secret)
+export NYLA_AES_KEY='A29C4A3EA99E7DE9F2AE3C7D21050D26'
+export NYLA_AES_IV='D9A3DEFBD3B38144'
 ```
+
+The key and IV are a fixed constant compiled into the ELNet PPS app (`CryptoHandler`), identical for every user and verified by decompiling the APK (AES-256-CBC/PKCS7, key as 32 raw ASCII bytes, IV as the first 16). They are not a secret and protect nothing, since the key is public and the server speaks plain `http`.
 
 ### Collect readings
 

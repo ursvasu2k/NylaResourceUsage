@@ -1,11 +1,18 @@
 # Copy to config.toml (git-ignored) and fill in.
 #
 # Secrets are NOT stored here. Set them as environment variables:
-#   NYLA_PASSWORD  - your ELNet app password
-#   NYLA_AES_KEY   - the app's request-encryption key (32 chars)
-#   NYLA_AES_IV    - the app's request-encryption IV (16 chars)
-# The key/IV are documented in custom_components/elmeasure/const.py of
-# https://github.com/dreadedlama/elmeasure (unofficial).
+#   NYLA_PASSWORD  - your ELNet app password (the only real secret)
+#   NYLA_AES_KEY   - the app's request-encryption key
+#   NYLA_AES_IV    - the app's request-encryption IV
+#
+# The key and IV are a fixed, non-secret constant compiled into the ELNet PPS
+# app (class com.elmeasure.elnet.pps_droid.utilities.CryptoHandler), the same
+# for every user. Verified by decompiling the APK: AES-256-CBC/PKCS7, key used
+# as 32 raw ASCII bytes, IV as the first 16 ASCII bytes. The tool truncates for
+# you, so either IV string below works:
+#   NYLA_AES_KEY=A29C4A3EA99E7DE9F2AE3C7D21050D26
+#   NYLA_AES_IV=D9A3DEFBD3B38144
+# (This scrambling is not security: the key is public and the server is http.)
 
 [server]
 # Same value as the app's MyAccount -> server setting (IP:port or URL).

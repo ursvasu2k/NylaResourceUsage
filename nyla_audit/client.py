@@ -45,7 +45,10 @@ class ELNetClient:
             raise ELNetError("username and password are required")
         self.base_url = base_url.rstrip("/")
         self.username, self.password = username, password
-        self.key, self.iv, self.timeout = key, iv, timeout
+        # The app uses SecretKey.substring(0,32) and IV.substring(0,16) as raw
+        # ASCII bytes (AES-256-CBC). Mirror that truncation so pasting either the
+        # 16- or 32-char IV string from the APK works.
+        self.key, self.iv, self.timeout = key[:32], iv[:16], timeout
         self.token: str | None = None
         self.meter_id = None
         if self.base_url.startswith("http://"):

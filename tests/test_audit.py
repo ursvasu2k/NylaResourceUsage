@@ -109,6 +109,19 @@ def test_encrypt_matches_app_wire_format():
     assert json.loads(unpad.update(padded) + unpad.finalize()) == {"MeterID": 7}
 
 
+def test_client_truncates_key_and_iv_like_the_app():
+    # The app uses SecretKey.substring(0,32) and IV.substring(0,16); feeding the
+    # full 32-char IV string must give the same ciphertext as the 16-char one.
+    from nyla_audit.client import ELNetClient
+    key = b"A29C4A3EA99E7DE9F2AE3C7D21050D26"
+    full_iv = b"D9A3DEFBD3B38144C3C7088735C601C7"
+    c_full = ELNetClient("http://h", "u", "p", key, full_iv)
+    c_short = ELNetClient("http://h", "u", "p", key, full_iv[:16])
+    assert c_full.iv == full_iv[:16] == b"D9A3DEFBD3B38144"
+    body = {"Access": "Live", "FCMID": "", "Password": "p", "UserName": "u"}
+    assert _encrypt(body, c_full.key, c_full.iv) == _encrypt(body, c_short.key, c_short.iv)
+
+
 def test_snapshot_from_live_maps_supply():
     s = snapshot_from_live({"EB": "120.5", "DG": 3, "Balance": 994.11, "Supply": 0, "PresentLoad": 1.2})
     assert (s.eb_kwh, s.dg_kwh, s.balance, s.supply, s.source) == (120.5, 3.0, 994.11, "EB", "api")
