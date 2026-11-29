@@ -1,0 +1,27 @@
+name: build-apk
+# Builds the Android APK in the cloud. Run it from the Actions tab
+# (workflow_dispatch) or by pushing a change under androidapp/.
+# Download the .apk from the run's "Artifacts" section.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "androidapp/**"
+      - ".github/workflows/android.yml"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build debug APK
+        uses: ArtemSBulgakov/buildozer-action@v1
+        with:
+          workdir: androidapp
+          command: buildozer android debug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nyla-apk
+          path: androidapp/bin/*.apk
+          if-no-files-found: error
