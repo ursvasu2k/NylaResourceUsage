@@ -55,7 +55,7 @@ class ReadOnlyELNet(ELNetClient):
         self._require_safe(path)
         if not self.token:
             self.login()
-        return self.post(path, payload)  # ELNetClient.post handles auth + decrypt-free JSON
+        return self._post(path, payload, auth=True)
 
     # --- payload builders (best-effort; confirm with probe) -------------------
     def _mid(self) -> dict:
