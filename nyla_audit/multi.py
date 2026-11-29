@@ -12,6 +12,7 @@ ignoring separators and an optional leading 'm'. Confirm against a real probe.
 from __future__ import annotations
 
 import re
+import math
 from dataclasses import dataclass, field
 
 
@@ -60,7 +61,12 @@ def gnum(d: dict | None, *names, default=0.0) -> float:
 
 def data_of(raw: dict | None) -> dict:
     """Unwrap the common {Status, Message, Data} envelope."""
+    status = g(raw, "Status")
+    if status is not None and str(status).lower() != "success":
+        return {}
     inner = g(raw, "Data", "data")
+    if isinstance(raw, dict) and "data" in _lookup(raw):
+        return inner if isinstance(inner, dict) else {}
     return inner if isinstance(inner, dict) else (raw if isinstance(raw, dict) else {})
 
 
@@ -78,6 +84,9 @@ class Tariff:
 
 
 def parse_tariff(raw: dict | None) -> Tariff:
+    status = g(raw, "Status")
+    if status is not None and str(status).lower() != "success":
+        return Tariff()
     rows_in = g(raw, "Data", "data") or []
     if isinstance(rows_in, dict):
         rows_in = g(rows_in, "Data", "data", default=[]) or []
@@ -85,8 +94,8 @@ def parse_tariff(raw: dict | None) -> Tariff:
     for r in rows_in if isinstance(rows_in, list) else []:
         typ = str(g(r, "TariffType", "Type", "mType", default=""))
         unit = str(g(r, "TariffUnit", "Unit", "mUnit", default=""))
-        cost = gnum(r, "TariffCost", "Cost", "mCost")
-        if typ:
+        cost = gnum(r, "TariffCost", "Cost", "mCost", default=None)
+        if typ and cost is not None and math.isfinite(cost):
             t.rates[_norm(typ)] = cost
             t.rows.append((typ, unit, cost))
     return t
@@ -116,10 +125,10 @@ def parse_home(raw: dict | None) -> Home:
     return Home(
         mode=mode,
         balance=gnum(d, "meterBal", "MeterBal", "Balance"),
-        day_eb=gnum(d, "currentDayEB", "CurrentDay_EB"),
-        day_dg=gnum(d, "currentDayDG", "CurrentDay_DG"),
-        month_eb=gnum(d, "currentMonthEB", "CurrentMonth_EB"),
-        month_dg=gnum(d, "currentMonthDG", "CurrentMonth_DG"),
+        day_eb=gnum(d, "kWhRecToday"),
+        day_dg=gnum(d, "kWhDelToday"),
+        month_eb=gnum(d, "kWhRecMonth"),
+        month_dg=gnum(d, "kWhDelMonth"),
         fixed_today=gnum(d, "fixedChargesToday", "FixedChargesToday"),
         fixed_month=gnum(d, "fixedChargesMonth", "FixedChargesMonth"),
     )
@@ -141,7 +150,7 @@ class Bill:
 
 def parse_bill(raw: dict | None) -> Bill | None:
     d = data_of(raw)
-    if not d:
+    if not d or not isinstance(g(d, "Consumption"), dict) or not isinstance(g(d, "Cost"), dict):
         return None
     cons = g(d, "Consumption", "mConsumption", default={})
     cost = g(d, "Cost", "mCost", default={})
@@ -224,7 +233,7 @@ def parse_resources(raw: dict | None) -> list[UtilitySeries]:
         for i, val in enumerate(values):
             if i >= len(series):
                 series.append(UtilitySeries(f"input{i+1}"))
-            v = val if not isinstance(val, dict) else g(val, "dI", "DI", default=0.0)
+            v = val if not isinstance(val, dict) else g(val, "DIValue", "dI", "DI", default=0.0)
             series[i].points.append((axis, float(v or 0)))
     return series
 

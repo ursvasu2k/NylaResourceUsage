@@ -51,6 +51,7 @@ class ELNetClient:
         self.key, self.iv, self.timeout = key[:32], iv[:16], timeout
         self.token: str | None = None
         self.meter_id = None
+        self.user_id = None
         if self.base_url.startswith("http://"):
             print("warning: server URL is plain http; your password crosses the network unencrypted",
                   file=sys.stderr)
@@ -79,6 +80,8 @@ class ELNetClient:
             raise ELNetError(f"{endpoint}: HTTP {err.code}") from err
         except urllib.error.URLError as err:
             raise ELNetError(f"{endpoint}: {err.reason}") from err
+        except OSError as err:
+            raise ELNetError(f"{endpoint}: connection failed or timed out") from err
         try:
             return json.loads(text)
         except json.JSONDecodeError as err:
@@ -91,6 +94,7 @@ class ELNetClient:
         if result.get("Status") != "Success" or not data.get("AuthToken"):
             raise ELNetError(f"login failed: {result.get('Message', 'no message')}")
         self.token, self.meter_id = data["AuthToken"], data.get("FlatId")
+        self.user_id = data.get("UserID", data.get("UserId"))
         if self.meter_id is None:
             raise ELNetError("login response has no FlatId")
 

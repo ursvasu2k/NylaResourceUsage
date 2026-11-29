@@ -32,12 +32,20 @@ class ServerConfig:
 
 
 @dataclass(frozen=True)
+class ReportingIssue:
+    utility: str
+    since: date
+    through: date | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     tariffs: list[Tariff]
     timezone: ZoneInfo
     tolerance: float
     db_path: Path
     server: ServerConfig | None
+    reporting_issues: list[ReportingIssue] = field(default_factory=list)
 
     def tariff_on(self, day: date) -> Tariff | None:
         """Tariff in force on `day`: the latest one whose effective_from <= day."""
@@ -87,4 +95,22 @@ def load_config(path: str | Path) -> Config:
         tolerance=float(audit.get("tolerance_rupees", 2.0)),
         db_path=db_path,
         server=server,
+        reporting_issues=[ReportingIssue(
+            utility=str(issue["utility"]),
+            since=date.fromisoformat(str(issue["since"])),
+            through=date.fromisoformat(str(issue["through"])) if issue.get("through") else None,
+        ) for issue in raw.get("reporting_issue", [])],
     )
+
+
+def reporting_issues_for(server: str, username: str) -> list[ReportingIssue]:
+    """Use local incident annotations only for their configured account."""
+    path = Path("config.toml")
+    if not path.exists():
+        path = Path(__file__).resolve().parent.parent / "config.toml"
+    if not path.exists():
+        return []
+    cfg = load_config(path)
+    if cfg.server and cfg.server.base_url.rstrip("/").casefold() == server.rstrip("/").casefold() and cfg.server.username.casefold() == username.casefold():
+        return cfg.reporting_issues
+    return []

@@ -215,26 +215,38 @@ def cmd_bill(cfg: Config, store: Store, args) -> int:
 
 
 def cmd_report(cfg: Config, store: Store, args) -> int:
-    from . import multi
+    from datetime import date
+    from . import transparency
+    selected = args.date or date.today()
+    errors = []
     if args.probe_dir:
         data = _load_probe_dir(args.probe_dir)
+        observed = args.as_of
+        source = "Saved server responses" + (f" · capture date supplied: {observed}" if observed else " · capture date unknown")
     else:
         try:
             client = _client(cfg)
-            client.login()
-            data = {"home": client.home(), "tariff": client.tariff(),
-                    "resources": client.resources(), "resources_cost": client.resources(in_cost=True)}
-            from datetime import date
-            t = date.today()
-            data["bill"] = client.bill(t.year, t.month)
+            data, errors = transparency.collect(client, selected)
+            observed = date.today()
+            source = "Retrieved " + datetime.now(cfg.timezone).strftime("%d %b %Y %H:%M %Z") + " (meter update time unverified)"
         except ELNetError as err:
             print(f"live fetch failed: {err}; use --probe-dir with saved JSON", file=sys.stderr)
             return 1
-    rep = multi.build(data)
+    for bill_path in [args.bill_file] if args.bill_file else []:
+        with open(bill_path, encoding="utf-8") as fh:
+            raw_bill = json.load(fh)
+        from . import multi
+        bill = multi.parse_bill(raw_bill)
+        if not bill:
+            print(f"no usable bill in {bill_path}", file=sys.stderr)
+            return 1
+        # Let the statement match the bill's own month label to a calendar date.
+        data["bill"] = raw_bill
+    rep = transparency.build(data, selected, observed, source, errors, issues=cfg.reporting_issues)
     if args.html:
         with open(args.html, "w", encoding="utf-8") as fh:
-            fh.write(multi.render_html(rep))
-    print(multi.render_text(rep))
+            fh.write(transparency.render_html(rep, args.period))
+    print(transparency.render_text(rep, args.period))
     return 0
 
 
@@ -278,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="consolidated gas/water/power usage and charges")
     rp.add_argument("--probe-dir", help="build from saved probe JSON instead of fetching live")
     rp.add_argument("--html", help="write an HTML report here")
+    from datetime import date
+    rp.add_argument("--date", type=date.fromisoformat, help="selected date, YYYY-MM-DD (default: today)")
+    rp.add_argument("--as-of", type=date.fromisoformat, help="known capture date of saved home data, YYYY-MM-DD")
+    rp.add_argument("--period", choices=["all", "current", "day", "week", "month"], default="all")
+    rp.add_argument("--bill-file", help="include a saved monthly bill JSON file")
 
     args = p.parse_args(argv)
     cfg = load_config(args.config)

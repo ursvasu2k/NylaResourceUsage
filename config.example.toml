@@ -24,6 +24,13 @@ timezone = "Asia/Kolkata"
 tolerance_rupees = 2.0      # per day; differences below this are ignored
 db_path = "nyla_audit.sqlite3"
 
+# Optional investigated reporting gaps for THIS config's server/login only.
+# Do not enable this example for other flats without supporting evidence.
+# [[reporting_issue]]
+# utility = "Water"
+# since = 2026-11-08
+# through = 2026-11-29  # optional: last affected date, once confirmed
+
 # Published tariff, one block per change. Keep old blocks: the audit prices
 # each day with the tariff in force on that day. Values below are the rates
 # read from this community's TariffMaster on 2026-11-29 (GRID 8.5, DG 40);

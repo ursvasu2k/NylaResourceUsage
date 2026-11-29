@@ -4,10 +4,10 @@ Extends the login/live client with the other GET-style endpoints that the
 Android app calls, so a resident can pull their own consumption and charge
 data for gas, water and power (EB/DG). Every endpoint here only reads.
 
-The exact request payloads and the Gson field spellings are reconstructed
-from the decompiled app and are NOT yet confirmed against a live server.
-`probe` exists to capture the real responses on first run so the parsers in
-multi.py can be finalised. Endpoints that change state (relays, power on/off,
+Trending request fields were verified against the supplied v3.0 APK and a
+community server. Cost endpoint availability varies by backend.
+`probe` captures actual responses for compatibility checks.
+Endpoints that change state (relays, power on/off,
 orders, password, complaints) are deliberately absent and refused.
 """
 from __future__ import annotations
@@ -48,17 +48,25 @@ class ReadOnlyELNet(ELNetClient):
     """ELNetClient that can call the read-only dashboard endpoints."""
 
     def _require_safe(self, path: str) -> None:
-        if path in FORBIDDEN:
-            raise ELNetError(f"refusing to call state-changing endpoint {path!r}")
+        if path not in READ_ENDPOINTS.values():
+            raise ELNetError(f"refusing endpoint outside the read-only list: {path!r}")
 
     def call(self, path: str, payload: dict) -> dict:
         self._require_safe(path)
         if not self.token:
             self.login()
-        return self._post(path, payload, auth=True)
+        result = self._post(path, payload, auth=True)
+        if not isinstance(result, dict):
+            raise ELNetError(f"{path}: invalid response")
+        status = result.get("Status", result.get("status"))
+        if status is not None and str(status).lower() != "success":
+            raise ELNetError(f"{path}: server did not return success")
+        return result
 
-    # --- payload builders (best-effort; confirm with probe) -------------------
+    # --- payload builders ---------------------------------------------------
     def _mid(self) -> dict:
+        if not self.token:
+            self.login()
         return {"MeterID": self.meter_id}
 
     def home(self) -> dict:
@@ -74,24 +82,38 @@ class ReadOnlyELNet(ELNetClient):
         return self.call("DeductionOption", self._mid())
 
     def bill(self, year: int, month: int) -> dict:
+        mid = self._mid()
         # BillInput serialises as MeterID / BillMonth / BillYear (not Month/Year).
         return self.call("BillingDetails",
-                         {"MeterID": self.meter_id, "BillMonth": month, "BillYear": year})
+                         {**mid, "BillMonth": month, "BillYear": year})
 
     def recharges(self, year: int, month: int) -> dict:
-        return self.call("RechargeHistory", {"MeterID": self.meter_id, "Month": month, "Year": year})
+        return self.call("RechargeHistory", {**self._mid(), "Month": month, "Year": year})
 
     def energy(self, period_code: int = 7, in_cost: bool = False,
                start: str = "", end: str = "") -> dict:
-        path = "GetEnergyDashboardInCost" if in_cost else "GetEnergyDashboard"
-        return self.call(path, {"MeterID": self.meter_id, "Input": period_code,
-                                "StartDate": start, "EndDate": end})
+        return self.trend(1, period_code, in_cost, start, end)
 
     def resources(self, period_code: int = 7, in_cost: bool = False,
                   start: str = "", end: str = "") -> dict:
+        return self.trend(2, period_code, in_cost, start, end)
+
+    def trend(self, resource_type: int, period_code: int = 7, in_cost: bool = False,
+              start: str = "", end: str = "") -> dict:
+        """Mirror ELNetPPS v3 TrendingUserFragment / TrendUserInput.
+
+        Type 1 = power, 2 = digital resources; Input 1 = custom dates,
+        24 = last 24 hours, 7 = 7 days, 30 = 30 days.
+        Both types use GetResourcesDetails[InCost], not EnergyDashboard.
+        """
+        mid = self._mid()
+        if self.user_id is None:
+            raise ELNetError("Trending history requires UserID from the login response")
         path = "GetResourcesDetailsInCost" if in_cost else "GetResourcesDetails"
-        return self.call(path, {"MeterID": self.meter_id, "Input": period_code,
-                                "StartDate": start, "EndDate": end})
+        result = self.call(path, {**mid, "UserId": self.user_id, "Type": resource_type, "Input": period_code,
+                                  "StartDate": start, "EndDate": end})
+        result["_nyla_query"] = {"Type": resource_type, "Input": period_code, "StartDate": start, "EndDate": end}
+        return result
 
 
 @dataclass
@@ -110,9 +132,10 @@ def prev_month(year: int, month: int) -> tuple[int, int]:
 
 
 # (name, path, payload-builder) for a one-shot read-only sweep.
-def _probe_plan(meter_id, year: int, month: int):
+def _probe_plan(meter_id, year: int, month: int, user_id=None):
     mid = {"MeterID": meter_id}
-    ed = {"MeterID": meter_id, "Input": 7, "StartDate": "", "EndDate": ""}
+    ed = {"MeterID": meter_id, "UserId": user_id, "Type": 1, "Input": 7, "StartDate": "", "EndDate": ""}
+    resources = {**ed, "Type": 2}
     ym = {"MeterID": meter_id, "Month": month, "Year": year}
     # A bill for the current month usually isn't generated until the cycle
     # closes, so fetch the previous month, which should exist.
@@ -126,10 +149,10 @@ def _probe_plan(meter_id, year: int, month: int):
         ("deductions", "DeductionOption", mid),
         ("bill", "BillingDetails", bill_ym),
         ("recharges", "RechargeHistory", ym),
-        ("energy", "GetEnergyDashboard", ed),
-        ("energy_cost", "GetEnergyDashboardInCost", ed),
-        ("resources", "GetResourcesDetails", ed),
-        ("resources_cost", "GetResourcesDetailsInCost", ed),
+        ("energy", "GetResourcesDetails", ed),
+        ("energy_cost", "GetResourcesDetailsInCost", ed),
+        ("resources", "GetResourcesDetails", resources),
+        ("resources_cost", "GetResourcesDetailsInCost", resources),
     ]
 
 
@@ -142,7 +165,7 @@ def probe(client: ReadOnlyELNet, year: int, month: int) -> list[ProbeResult]:
     if not client.token:
         client.login()
     results: list[ProbeResult] = []
-    for name, path, payload in _probe_plan(client.meter_id, year, month):
+    for name, path, payload in _probe_plan(client.meter_id, year, month, client.user_id):
         try:
             raw = client.call(path, payload)
             results.append(ProbeResult(

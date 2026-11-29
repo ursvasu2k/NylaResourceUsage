@@ -12,8 +12,11 @@ nyla-audit-gui
 ```
 
 A window opens: enter your **Flat/User ID** and **password** (server is prefilled),
-click **Show my charges**, and you get one screen with your balance, current
-mode, and a 12-month table with the **OTHERS** charge highlighted. Nothing else
+click **Show / refresh my report**, and choose **Current bill so far, Day, Week,
+or Month**. Each view separates gas, water, grid power, DG power and Others.
+Actual server charges and estimated costs are labelled separately; missing data
+says **Not available**. Use **Save report** to create a readable HTML copy.
+Completed monthly bills appear when available. Nothing else
 to learn. (Needs Python with Tkinter, which the standard Windows/macOS installer
 includes.)
 
@@ -69,7 +72,8 @@ server applies, independent of any published tariff.
 
 Send them this repo link. Each person runs it on their **own** PC with their
 **own** `username` and `NYLA_PASSWORD`. Never collect other residents'
-passwords or run it for them — their login and data stay on their machine.
+passwords. The password is sent to their configured ELNet server to log in;
+reports and readings are stored locally.
 The AES key/IV above are a public app constant, not a secret; the only secret
 is each person's own password.
 

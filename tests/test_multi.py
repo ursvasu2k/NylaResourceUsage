@@ -10,6 +10,8 @@ def test_tolerant_lookup_handles_gson_renames():
 
 HOME = {"Status": "Success", "Data": {
     "eBDGStatus": 0, "meterBal": 994.11,
+    "kWhRecToday": 1.0, "kWhDelToday": 0.0,
+    "kWhRecMonth": 130.75, "kWhDelMonth": 3.09,
     "CurrentDay_EB": 1.0, "CurrentDay_DG": 0.0,
     "CurrentMonth_EB": 130.75, "CurrentMonth_DG": 3.09,
     "FixedChargesToday": 5.0, "FixedChargesMonth": 150.0}}
