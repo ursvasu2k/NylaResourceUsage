@@ -13,6 +13,12 @@ requirements = python3,kivy==2.3.0
 orientation = portrait
 fullscreen = 0
 
+# Pin python-for-android to the Jan-2024 release, whose default Python is 3.11.5
+# (compiles Kivy 2.3.0). The current p4a default (Python 3.14) does not. buildozer
+# clones this exact tag and uses it, overriding any pip-installed p4a.
+p4a.fork = kivy
+p4a.branch = v2024.01.21
+
 # Plain-HTTP server access: Python's urllib uses raw sockets and is not subject
 # to Android's cleartext policy, but set the flag too so nothing else blocks it.
 android.permissions = INTERNET
