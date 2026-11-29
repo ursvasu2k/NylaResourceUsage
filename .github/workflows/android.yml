@@ -51,13 +51,33 @@ jobs:
       - name: Keep the test-app signing certificate across builds
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: nyla-debug-signing-v1
+          path: ~/.android/nyla-test.keystore
+          key: nyla-debug-signing-v2
+      - name: Prepare the test-app signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/nyla-test.keystore" ]; then
+            keytool -genkeypair -noprompt -storetype JKS \
+              -keystore "$HOME/.android/nyla-test.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Nyla Test, O=Nyla, C=IN"
+          fi
       - name: Build debug APK
         working-directory: androidapp
         run: |
           export ANDROID_SDK_ROOT=$HOME/.buildozer/android/platform/android-sdk
           yes | buildozer android debug || buildozer android debug
+      - name: Sign and verify the APK with the saved test key
+        run: |
+          tools_dir="$(find "$HOME/.buildozer/android/platform/android-sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          for apk in androidapp/bin/*.apk; do
+            "$tools_dir/apksigner" sign \
+              --ks "$HOME/.android/nyla-test.keystore" \
+              --ks-key-alias androiddebugkey --ks-pass pass:android \
+              --key-pass pass:android --v4-signing-enabled false "$apk"
+            "$tools_dir/apksigner" verify --print-certs "$apk"
+          done
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

@@ -75,8 +75,9 @@ when a reporting gap continues into the next month.
 The APK is signed with a debug certificate; it is not a Play Store release.
 An update needs the same signing certificate as the installed app. Do not
 uninstall the old app just to bypass a signature mismatch; investigate it first.
-The workflow caches its debug signing key separately for subsequent test
-builds. Cache removal can still change that key; a production release needs a
+The workflow creates/caches a dedicated test key and explicitly signs and
+verifies the finished APK with it, independently of the build tools' default
+debug key location. Cache removal can still change that key; a release needs a
 separately managed release key. No signing key is committed or uploaded as an
 APK artifact.
 
