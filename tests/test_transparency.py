@@ -178,7 +178,8 @@ def test_cli_saved_report_has_separate_utility_views(tmp_path, capsys):
 
 
 def test_desktop_reports_missing_tcl_runtime(monkeypatch, capsys):
-    import tkinter as tk
+    import pytest
+    tk = pytest.importorskip("tkinter")  # skip where Tkinter isn't installed (headless CI)
     from nyla_audit import gui
     def unavailable():
         raise tk.TclError('missing runtime')
