@@ -47,8 +47,8 @@ do not share an all-utilities daily deduction total. The app therefore leaves
 the total and remainder unknown. A current balance, estimated costs or a
 balance drop are not substituted for that total. Balance changes can also
 include top-ups, refunds and adjustments. Fixed navigation uses its own opaque
-pane and rectangular clipping for the report so scrolling cannot paint over
-the controls.
+pane above a standard clipped report view. The larger navigation buttons stay
+in two rows while the report scrolls.
 
 ## Water readings that may be missing
 

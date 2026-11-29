@@ -8,7 +8,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
-from kivy.graphics import Color, Rectangle, ScissorPush, ScissorPop
+from kivy.graphics import Color, Rectangle
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.gridlayout import GridLayout
@@ -67,37 +67,6 @@ class Table(BoxLayout):
                       max([dp(38)] + [c.texture_size[1]+dp(18) for c in owner.children])))
             row.add_widget(cell)
         self.add_widget(row)
-
-
-class ReportScrollView(ScrollView):
-    """Clip this untransformed report pane without Android stencil redraws.
-
-    ScrollView's default StencilView canvas was intermittently drawing report
-    content across the fixed controls on the tested phone. Use a rectangular
-    scissor for this pane instead; keep ScrollView's input and scrolling logic.
-    This pane must remain directly in window coordinates (no rotated/scaled
-    parents). The pinned Kivy version puts its stencil and bars in before/after.
-    """
-    def __init__(self, **kwargs):
-        super().__init__(do_scroll_x=False, effect_cls=ScrollEffect,
-                         always_overscroll=False, **kwargs)
-        self.canvas.before.clear()
-        self.canvas.after.clear()
-        with self.canvas.before:
-            self.clip = ScissorPush(x=0, y=0, width=0, height=0)
-        with self.canvas.after:
-            self.bar_color_instruction = Color(*MUTED[:3], 0.45)
-            self.bar = Rectangle()
-            ScissorPop()
-        self.bind(pos=self._clip, size=self._clip, scroll_y=self._clip, viewport_size=self._clip)
-        self._clip()
-
-    def _clip(self, *_):
-        self.clip.x, self.clip.y = round(self.x), round(self.y)
-        self.clip.width, self.clip.height = max(0, round(self.width)), max(0, round(self.height))
-        offset, fraction = self.vbar
-        self.bar.pos = (self.right-dp(3), self.y+self.height*offset)
-        self.bar.size = (dp(2), self.height*fraction if self.viewport_size[1] > self.height else 0)
 
 
 class ReportShell(FloatLayout):
@@ -273,7 +242,8 @@ class Nyla(App):
         for key, label in [('overview', 'Usage & costs'), ('water', 'Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
             nav.add_widget(self.button(label, lambda _w, k=key: self._show(k)))
         header.add_widget(nav)
-        self.content = ReportScrollView()
+        self.content = ScrollView(do_scroll_x=False, effect_cls=ScrollEffect,
+                                  always_overscroll=False, bar_width=dp(2))
         footer = self.button('Sign out', self._logout)
         # The login root remains stable; this child owns the fixed report panes.
         self.shell = ReportShell(header, self.content, footer)
