@@ -118,6 +118,49 @@ def _load_probe_dir(path: str) -> dict:
     return data
 
 
+def cmd_bill(cfg: Config, store: Store, args) -> int:
+    from datetime import date
+    from .elnet_api import prev_month
+    from . import multi
+    try:
+        client = _client(cfg)
+        client.login()
+    except ELNetError as err:
+        print(err, file=sys.stderr)
+        return 2
+    if args.year and args.month:
+        y, m = args.year, args.month
+    else:
+        t = date.today()
+        y, m = prev_month(t.year, t.month)  # default: last month
+    try:
+        raw = client.bill(y, m)
+    except ELNetError as err:
+        print(f"bill {y}-{m:02d} failed: {err}", file=sys.stderr)
+        return 1
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(raw, fh, indent=2)
+    b = multi.parse_bill(raw)
+    if not b:
+        print(json.dumps(raw, indent=2))
+        return 0
+    eb_rate, dg_rate = 8.5, 40.0
+    t = cfg.tariffs[-1]
+    eb_rate, dg_rate = t.eb_rate, t.dg_rate
+    print(f"Bill {b.month or f'{y}-{m:02d}'}")
+    print(f"  EB (grid): {b.cons_eb:.2f} units  charged Rs {b.cost_eb:.2f}  (units x {eb_rate} = Rs {b.cons_eb*eb_rate:.2f})")
+    print(f"  DG       : {b.cons_dg:.2f} units  charged Rs {b.cost_dg:.2f}  (units x {dg_rate} = Rs {b.cons_dg*dg_rate:.2f})")
+    if b.cost_solar:
+        print(f"  Solar    : {b.cons_solar:.2f} units  charged Rs {b.cost_solar:.2f}")
+    if b.cost_others:
+        print(f"  OTHERS   : Rs {b.cost_others:.2f}   <-- not tied to EB/DG/Solar; ask what this is")
+    print(f"  TOTAL    : Rs {b.total:.2f}")
+    if b.pdf_url:
+        print(f"  PDF      : {b.pdf_url}")
+    return 0
+
+
 def cmd_report(cfg: Config, store: Store, args) -> int:
     from . import multi
     if args.probe_dir:
@@ -173,6 +216,11 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--year", type=int)
     pr.add_argument("--month", type=int)
 
+    bl = sub.add_parser("bill", help="fetch and itemise a monthly bill (default: last month)")
+    bl.add_argument("--year", type=int)
+    bl.add_argument("--month", type=int)
+    bl.add_argument("--out", help="also save the raw bill JSON here")
+
     rp = sub.add_parser("report", help="consolidated gas/water/power usage and charges")
     rp.add_argument("--probe-dir", help="build from saved probe JSON instead of fetching live")
     rp.add_argument("--html", help="write an HTML report here")
@@ -183,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         handler = {"poll": cmd_poll, "add-snapshot": cmd_add_snapshot, "add-recharge": cmd_add_recharge,
                    "audit": cmd_audit, "infer-rates": cmd_infer, "probe": cmd_probe,
-                   "report": cmd_report}[args.cmd]
+                   "bill": cmd_bill, "report": cmd_report}[args.cmd]
         return handler(cfg, store, args)
     finally:
         store.close()

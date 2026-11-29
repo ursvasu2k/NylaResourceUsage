@@ -103,18 +103,26 @@ class ProbeResult:
     raw: dict | None = None
 
 
+def prev_month(year: int, month: int) -> tuple[int, int]:
+    return (year - 1, 12) if month == 1 else (year, month - 1)
+
+
 # (name, path, payload-builder) for a one-shot read-only sweep.
 def _probe_plan(meter_id, year: int, month: int):
     mid = {"MeterID": meter_id}
     ed = {"MeterID": meter_id, "Input": 7, "StartDate": "", "EndDate": ""}
     ym = {"MeterID": meter_id, "Month": month, "Year": year}
+    # A bill for the current month usually isn't generated until the cycle
+    # closes, so fetch the previous month, which should exist.
+    by, bm = prev_month(year, month)
+    bill_ym = {"MeterID": meter_id, "Month": bm, "Year": by}
     return [
         ("home", "HomeData", mid),
         ("live", "GetLiveUpdates", mid),
         ("tariff", "TariffMaster", mid),
         ("slabs", "SlabDetails", mid),
         ("deductions", "DeductionOption", mid),
-        ("bill", "BillingDetails", ym),
+        ("bill", "BillingDetails", bill_ym),
         ("recharges", "RechargeHistory", ym),
         ("energy", "GetEnergyDashboard", ed),
         ("energy_cost", "GetEnergyDashboardInCost", ed),
