@@ -3,6 +3,20 @@
 A read-only tool to check your own ELNet PPS prepaid-meter charges.
 Runs on a **PC (Windows/Mac/Linux)** with Python 3.11+. Not an app; no APK.
 
+## Simplest: the one-window app
+
+After setup, just run:
+
+```powershell
+nyla-audit-gui
+```
+
+A window opens: enter your **Flat/User ID** and **password** (server is prefilled),
+click **Show my charges**, and you get one screen with your balance, current
+mode, and a 12-month table with the **OTHERS** charge highlighted. Nothing else
+to learn. (Needs Python with Tkinter, which the standard Windows/macOS installer
+includes.)
+
 ## One-time setup
 
 ```powershell

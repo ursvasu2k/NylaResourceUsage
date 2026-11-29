@@ -14,6 +14,7 @@ test = ["pytest>=7"]
 
 [project.scripts]
 nyla-audit = "nyla_audit.cli:main"
+nyla-audit-gui = "nyla_audit.gui:main"
 
 [tool.setuptools]
 packages = ["nyla_audit"]

@@ -162,6 +162,30 @@ class Deduction:
     type: str
 
 
+def monthly_rows(bills: dict[str, dict]) -> list[dict]:
+    """Turn {label: raw bill json} into display rows, sorted by label.
+
+    Each row: month, eb, dg, others, total, others_pct, eb_rate, dg_rate.
+    Pure and testable; used by the GUI and any report.
+    """
+    out = []
+    for label in sorted(bills):
+        b = parse_bill(bills[label])
+        if not b:
+            continue
+        total = b.total or (b.cost_eb + b.cost_dg + b.cost_solar + b.cost_others)
+        out.append({
+            "month": b.month or label,
+            "eb_units": b.cons_eb, "eb": b.cost_eb,
+            "dg_units": b.cons_dg, "dg": b.cost_dg,
+            "others": b.cost_others, "total": total,
+            "others_pct": (100 * b.cost_others / total) if total else 0.0,
+            "eb_rate": (b.cost_eb / b.cons_eb) if b.cons_eb else 0.0,
+            "dg_rate": (b.cost_dg / b.cons_dg) if b.cons_dg else 0.0,
+        })
+    return out
+
+
 def parse_deductions(raw: dict | None) -> list[Deduction]:
     rows = g(raw, "Data", "data")
     if isinstance(rows, dict):

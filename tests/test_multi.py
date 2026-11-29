@@ -146,3 +146,43 @@ def test_water_charge_recompute_from_tariff():
     assert water.units == 10.0 and water.charged == 700.0
     assert water.expected == 500.0  # 10 * 50
     assert any("CHARGE_MISMATCH" in f for f in water.flags)
+
+
+def test_monthly_rows_from_bills():
+    bills = {
+        "2026-09": {"Data": {"BillingMonth": "Sep-26",
+                             "Consumption": {"EB": 209.24, "DG": 0.44},
+                             "Cost": {"EB": 1778.51, "DG": 17.57, "Others": 678.82},
+                             "TotalAmount": 2474.90}},
+        "2026-10": {"Data": {"BillingMonth": "Oct-26",
+                             "Consumption": {"EB": 208.59, "DG": 0.36},
+                             "Cost": {"EB": 1773.03, "DG": 14.38, "Others": 1373.80},
+                             "TotalAmount": 3161.21}},
+    }
+    rows = multi.monthly_rows(bills)
+    assert [r["month"] for r in rows] == ["Sep-26", "Oct-26"]
+    oct = rows[1]
+    assert round(oct["eb_rate"], 2) == 8.50   # implied grid rate
+    assert round(oct["others_pct"]) == 43
+    assert round(oct["dg_rate"]) == 40
+
+
+def test_gui_fetch_uses_client(monkeypatch):
+    # fetch() should log in, read home + bills, and return parsed rows.
+    from nyla_audit import gui
+
+    class FakeClient:
+        def __init__(self, *a, **k): self.meter_id = 1
+        def login(self): pass
+        def home(self): return {"Data": {"eBDGStatus": 0, "meterBal": 994.11}}
+        def bill(self, y, m):
+            if (y, m) == (2026, 10):
+                return {"Data": {"BillingMonth": "Oct-26", "Consumption": {"EB": 208.59, "DG": 0.36},
+                                 "Cost": {"EB": 1773.03, "DG": 14.38, "Others": 1373.80},
+                                 "TotalAmount": 3161.21}}
+            raise gui.ELNetError("no bill")
+
+    monkeypatch.setattr(gui, "ReadOnlyELNet", FakeClient)
+    balance, mode, rows = gui.fetch("http://x", "C1", "pw", months=3)
+    assert balance == 994.11 and mode.startswith("AC")
+    assert len(rows) == 1 and rows[0]["others"] == 1373.80
