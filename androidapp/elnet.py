@@ -26,6 +26,11 @@ class ELNetError(Exception):
     pass
 
 
+class AuthenticationError(ELNetError):
+    """Credentials were rejected; a connection failure is not this error."""
+    pass
+
+
 def _encrypt(payload: dict) -> str:
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return base64.b64encode(encrypt_cbc(raw, AES_KEY[:32], AES_IV[:16])).decode() + "\n"
@@ -49,6 +54,8 @@ class Client:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 text = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as err:
+            if path == 'login' and err.code in (401, 403):
+                raise AuthenticationError('Sign-in was rejected') from err
             raise ELNetError(f"{path}: HTTP {err.code}") from err
         except Exception as err:  # noqa: BLE001
             raise ELNetError(f"{path}: {err}") from err
@@ -60,6 +67,8 @@ class Client:
             raise ELNetError(f"{path}: bad response")
         status = _get(result, "Status")
         if status is not None and str(status).lower() != "success":
+            if path == 'login':
+                raise AuthenticationError('Sign-in was rejected')
             raise ELNetError("Login failed. Check your flat ID and password." if path == 'login' else f"{path}: information not supplied")
         return result
 
@@ -67,8 +76,10 @@ class Client:
         r = self._post("login", {"Access": "Live", "FCMID": "", "Password": self.password,
                                   "UserName": self.username}, auth=False)
         data = r.get("Data") or {}
-        if r.get("Status") != "Success" or not data.get("AuthToken"):
-            raise ELNetError(r.get("Message") or "login failed")
+        if r.get("Status") != "Success":
+            raise AuthenticationError('Sign-in was rejected')
+        if not data.get("AuthToken"):
+            raise ELNetError('Sign-in response has no token')
         self.token = data["AuthToken"]
         self.meter_id = data.get("FlatId")
         self.user_id = data.get("UserID", data.get("UserId"))

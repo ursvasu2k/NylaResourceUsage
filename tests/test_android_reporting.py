@@ -223,19 +223,23 @@ def test_monthly_bill_missing_cost_stays_unknown():
     assert elnet.parse_bill({'Status': 'Failure', 'Data': None}) is None
 
 
-def test_deferred_login_failure_recovers_after_exception_scope_has_ended():
-    callbacks, messages = [], []
+@pytest.mark.parametrize('error,rejected', [(elnet.AuthenticationError('rejected'), True),
+                                          (elnet.ELNetError('login: connection timed out'), False)])
+def test_deferred_login_failure_recovers_after_exception_scope_has_ended(error, rejected):
+    import signin
+    callbacks, results = [], []
     class Clock:
         @staticmethod
         def schedule_once(fn): callbacks.append(fn)
-    def failing_fetch(*args, **kwargs): raise elnet.ELNetError('login: HTTP 401')
-    method = load_main_function('_work', {'fetch': failing_fetch, 'report': r, 'Clock': Clock})
+    def failing_fetch(*args, **kwargs): raise error
+    method = load_main_function('_work', {'fetch': failing_fetch, 'report': r, 'Clock': Clock, 'elnet': elnet})
     class UI:
         def _known_since(self, *args): return None
-        def _fail(self, message): messages.append(message)
-    method(UI(), 'http://example.test', 'dummy', 'dummy')
+        def _load_failed(self, *args): results.append(args)
+    credentials = signin.Credentials('http://example.test', 'dummy', 'dummy-password')
+    method(UI(), credentials, 7, True)
     callbacks[0](0)
-    assert len(messages) == 1 and 'Check your flat ID' in messages[0]
+    assert results == [(7, credentials, rejected, True)]
 
 
 def test_fetch_requests_dated_history_and_handles_unavailable_costs():

@@ -21,6 +21,7 @@ from kivy.uix.spinner import Spinner
 
 import elnet
 import reporting as report
+import signin
 
 DEFAULT_SERVER = "http://43.225.25.220:8091"
 MONTHS = 12
@@ -169,23 +170,54 @@ class Nyla(App):
         self.title = 'Nyla - my utility charges'
         Window.clearcolor = BG_PAGE
         self.root = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(8))
-        self._login_screen()
+        self.data, self._loading = {}, False
+        self._remember_unavailable = False
+        try:
+            self.session = signin.Session(signin.create_store())
+        except signin.StorageError:
+            self.session = signin.Session(signin.MemoryStore())
+            self._remember_unavailable = True
+        try:
+            credentials = self.session.restore()
+        except signin.StorageError:
+            credentials = None
+            self._login_screen(message='Saved sign-in could not be opened. Please sign in again.')
+        else:
+            if credentials:
+                generation = self.session.generation
+                Clock.schedule_once(lambda _dt: self._begin_load(credentials, automatic=True)
+                                    if self.session.current(generation) else None, 0)
+                self._loading_screen('Opening your saved account...')
+            else:
+                self._login_screen()
         return self.root
 
-    def _login_screen(self):
+    def _login_screen(self, credentials=None, message=''):
         self.root.clear_widgets()
         self.root.add_widget(wrap_label('My home’s utility charges', font=22, bold=True))
-        self.server = TextInput(text=DEFAULT_SERVER, multiline=False, size_hint_y=None, height=dp(46))
-        self.user = TextInput(hint_text='Your flat / user ID', multiline=False, size_hint_y=None, height=dp(46))
-        self.pw = TextInput(hint_text='Your password', password=True, multiline=False, size_hint_y=None, height=dp(46))
+        self.server = TextInput(text=credentials.server if credentials else DEFAULT_SERVER, multiline=False, size_hint_y=None, height=dp(46))
+        self.user = TextInput(text=credentials.username if credentials else '', hint_text='Your flat / user ID', multiline=False, size_hint_y=None, height=dp(46))
+        self.pw = TextInput(text=credentials.password if credentials else '', hint_text='Your password', password=True, multiline=False, size_hint_y=None, height=dp(46))
         self.root.add_widget(wrap_label('Community server address', color=MUTED, font=12))
         for field in (self.server, self.user, self.pw):
             self.root.add_widget(field)
         self.btn = self.button('Show my usage and charges', self._go)
         self.root.add_widget(self.btn)
-        self.status = wrap_label('', color=BROWN)
+        self.status = wrap_label(message, color=BROWN)
         self.root.add_widget(self.status)
-        self.root.add_widget(wrap_label('We only read your utility records. Your password is used to sign in and is not saved.', color=MUTED, font=12))
+        self.root.add_widget(wrap_label('We only read your utility records. Your sign-in is kept securely on this phone. Use Sign out to remove it or use a different account.', color=MUTED, font=12))
+        self.root.add_widget(Label())
+
+    def _loading_screen(self, message, retry=False):
+        self.root.clear_widgets()
+        self.root.add_widget(wrap_label('My home’s utility charges', font=22, bold=True))
+        credentials = self.session.credentials
+        if credentials:
+            self.root.add_widget(wrap_label('Flat / user ID: '+credentials.username, bold=True))
+        self.root.add_widget(wrap_label(message, color=BROWN))
+        if retry:
+            self.root.add_widget(self.button('Try again', self._refresh))
+        self.root.add_widget(self.button('Sign out / use another account', self._logout))
         self.root.add_widget(Label())
 
     def button(self, text, callback):
@@ -199,9 +231,21 @@ class Nyla(App):
         if not server or not user or not password:
             self.status.text = 'Enter the server address, your flat ID and password.'
             return
-        self.btn.disabled = True
-        self.status.text = 'Loading your readings and bills...'
-        threading.Thread(target=self._work, args=(server, user, password), daemon=True).start()
+        self._begin_load(signin.Credentials(server, user, password), automatic=False)
+
+    def _begin_load(self, credentials, automatic=False):
+        try:
+            generation = self.session.begin(credentials)
+        except ValueError:
+            self._login_screen(credentials, 'Enter a valid server address, flat ID and password.')
+            return
+        self._loading = True
+        self._loading_screen('Loading your readings and bills...')
+        threading.Thread(target=self._work, args=(credentials, generation, automatic), daemon=True).start()
+
+    def _refresh(self, *_):
+        if not self._loading and self.session.credentials:
+            self._begin_load(self.session.credentials, automatic=True)
 
     def _known_since(self, server, user):
         try:
@@ -210,20 +254,50 @@ class Nyla(App):
         except (OSError, ValueError):
             return None
 
-    def _work(self, server, user, password):
+    def _work(self, credentials, generation, automatic):
         try:
-            data = fetch(server, user, password, known_since=self._known_since(server, user))
+            server, user = credentials.server, credentials.username
+            data = fetch(server, user, credentials.password, known_since=self._known_since(server, user))
             data['account_key'] = report.account_key(server, user)
         except Exception as err:
-            # Bind the message now: Python clears err after the except block.
-            message = 'Could not sign in. Check your flat ID, password and server address.' if '401' in str(err) or 'login' in str(err).lower() else 'Could not load your readings. Check your connection and try again.'
-            Clock.schedule_once(lambda _dt, msg=message: self._fail(msg))
+            # A login timeout is a connection failure, not rejected credentials.
+            rejected = isinstance(err, elnet.AuthenticationError)
+            Clock.schedule_once(lambda _dt, auth=rejected: self._load_failed(
+                generation, credentials, auth, automatic))
         else:
-            Clock.schedule_once(lambda _dt, result=data: self._results(result))
+            Clock.schedule_once(lambda _dt, result=data: self._load_complete(generation, result))
 
-    def _fail(self, message):
-        self.btn.disabled = False
-        self.status.text = message
+    def _load_failed(self, generation, credentials, rejected, automatic):
+        if not self.session.current(generation):
+            return
+        self._loading = False
+        if rejected:
+            self.data = {}
+            try:
+                self.session.sign_out()
+                message = 'Sign-in was rejected. Please check your flat ID and enter your password again.'
+            except signin.StorageError:
+                message = 'Sign-in was rejected. The old saved sign-in could not be removed; try Sign out again.'
+            self._login_screen(signin.Credentials(credentials.server, credentials.username, ''), message)
+        elif automatic:
+            kept = 'Your sign-in is still saved.' if self.session.saved else 'Your entered details are still here.'
+            self._loading_screen('Could not connect to your community server. '+kept, retry=True)
+        else:
+            self._login_screen(credentials, 'Could not connect. Check your connection and try again.')
+
+    def _load_complete(self, generation, data):
+        if not self.session.current(generation):
+            return
+        self._loading = False
+        try:
+            if self._remember_unavailable:
+                raise signin.StorageError('Secure storage unavailable')
+            self.session.remember(generation)
+        except signin.StorageError:
+            data['messages'].append('Signed in for now, but this phone could not save your sign-in securely. You may need to sign in again next time.')
+        if hasattr(self, 'pw'):
+            self.pw.text = ''
+        self._results(data)
 
     def _results(self, data):
         self.data = data
@@ -244,7 +318,9 @@ class Nyla(App):
         header.add_widget(nav)
         self.content = ScrollView(do_scroll_x=False, effect_cls=ScrollEffect,
                                   always_overscroll=False, bar_width=dp(2))
-        footer = self.button('Sign out', self._logout)
+        footer = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
+        footer.add_widget(self.button('Refresh', self._refresh))
+        footer.add_widget(self.button('Sign out', self._logout))
         # The login root remains stable; this child owns the fixed report panes.
         self.shell = ReportShell(header, self.content, footer)
         self.root.add_widget(self.shell)
@@ -252,9 +328,21 @@ class Nyla(App):
         self._show('overview')
 
     def _logout(self, *_):
-        self.pw.text = ''
+        try:
+            self.session.sign_out()
+        except signin.StorageError:
+            self._loading_screen('Could not remove the saved sign-in. Please try Sign out again.')
+            return
+        if hasattr(self, 'pw'):
+            self.pw.text = ''
+        self._loading = False
         self.data = {}
         self._login_screen()
+
+    def on_pause(self):
+        # Keep the report when Android backgrounds the app; a killed process
+        # restores the encrypted sign-in and fetches fresh data on next launch.
+        return True
 
     def _col(self):
         box = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(8))

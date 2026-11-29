@@ -1,7 +1,30 @@
 # Nyla Meter for Android
 
 A read-only app for residents to understand their electricity, gas and water use.
-Everyone signs in with their own flat ID and password. No password is saved.
+Everyone signs in with their own flat ID and password. After a successful
+sign-in, the Android app remembers that account securely on that phone.
+
+## Staying signed in
+
+- Open the app again to load fresh reports without entering credentials again.
+- Returning from the background keeps the current report open. **Refresh**
+  loads the latest server data without asking for credentials.
+- **Sign out** removes the saved sign-in and opens a blank form for another
+  account. A network failure keeps the saved sign-in and offers **Try again**.
+- If the server rejects the credentials, the app asks for the password again
+  and keeps the server address and flat ID filled in.
+
+The server address, username and password are encrypted together with
+AES-GCM using an app-only Android Keystore key. The encrypted file is in
+Android's private no-backup directory; no plaintext credential file or
+exported key is written. This does not use the ELNet server's public AES key.
+Reinstalling, clearing app data or losing the Keystore key requires signing
+in again. Desktop previews keep credentials in memory only.
+
+Sign out cancels pending login results, so an earlier request cannot sign the
+user back in or save credentials after they have signed out. If secure storage
+is unavailable, sign-in still works for the current session and the report
+explains that it could not remember the account.
 
 ## What residents see
 
@@ -61,8 +84,9 @@ the server records. A new nonzero reading ends the suspected gap for later
 days; earlier periods remain incomplete.
 
 The app remembers the suspected start date on this device, separately for
-each server/account using a hashed account key. Only these dates are saved,
-not the password, balance, bills or login token. This keeps a warning visible
+each server/account using a hashed account key. The reading-notes file holds
+only these dates; saved sign-in is encrypted separately as described above.
+Balance, bills and login tokens are not saved. This keeps a warning visible
 when a reporting gap continues into the next month.
 
 ## Get the APK
