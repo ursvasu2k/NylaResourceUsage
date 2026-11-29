@@ -25,10 +25,12 @@ tolerance_rupees = 2.0      # per day; differences below this are ignored
 db_path = "nyla_audit.sqlite3"
 
 # Published tariff, one block per change. Keep old blocks: the audit prices
-# each day with the tariff in force on that day.
-# Values below are placeholders - replace with what your FM has published.
+# each day with the tariff in force on that day. Values below are the rates
+# read from this community's TariffMaster on 2026-11-29 (GRID 8.5, DG 40);
+# update if your facility manager changes them. Gas/water are billed per pulse
+# (Gas 1.792, Water 0.014) and handled by the `report` command, not here.
 [[tariff]]
 effective_from = 2026-01-01
-eb_rate = 8.24              # Rs per grid kWh
-dg_rate = 30.0              # Rs per DG kWh
+eb_rate = 8.5               # Rs per grid (GRID/EB) unit
+dg_rate = 40.0             # Rs per DG unit
 fixed_per_day = { maintenance = 0.0, common_area = 0.0 }

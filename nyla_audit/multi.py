@@ -83,9 +83,9 @@ def parse_tariff(raw: dict | None) -> Tariff:
         rows_in = g(rows_in, "Data", "data", default=[]) or []
     t = Tariff()
     for r in rows_in if isinstance(rows_in, list) else []:
-        typ = str(g(r, "Type", "mType", default=""))
-        unit = str(g(r, "Unit", "mUnit", default=""))
-        cost = gnum(r, "Cost", "mCost")
+        typ = str(g(r, "TariffType", "Type", "mType", default=""))
+        unit = str(g(r, "TariffUnit", "Unit", "mUnit", default=""))
+        cost = gnum(r, "TariffCost", "Cost", "mCost")
         if typ:
             t.rates[_norm(typ)] = cost
             t.rows.append((typ, unit, cost))
@@ -290,7 +290,13 @@ def build(data: dict[str, dict]) -> Consolidated:
     # WATER / GAS - from resources (units) and resources_cost (rupees), by name.
     units_series = {s.name: s for s in parse_resources(data.get("resources"))}
     cost_series = {s.name: s for s in parse_resources(data.get("resources_cost"))}
+    named = [n for n in units_series if not n.lower().startswith("digital input")]
+    if named and all(units_series[n].total == 0 for n in named) and not cost_series:
+        rep.notes.append("Resources (" + ", ".join(named) + ") are configured but returned no "
+                         "readings for this period: confirm gas/water meters are feeding the system.")
     for name in list(units_series) or list(cost_series):
+        if name.lower().startswith("digital input"):
+            continue  # unnamed/unused inputs
         u = units_series.get(name)
         c = cost_series.get(name)
         util = name if name else "Resource"

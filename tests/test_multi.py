@@ -100,6 +100,42 @@ def test_report_renders_without_data():
     assert "No EB/DG tariff" in " ".join(rep.notes)
 
 
+REAL_TARIFF = {"Status": "Success", "Data": [
+    {"TariffType": "GRID", "TariffUnit": "1 Unit", "TariffCost": 8.5},
+    {"TariffType": "DG", "TariffUnit": "1 Unit", "TariffCost": 40.0},
+    {"TariffType": "Solar", "TariffUnit": "1 Unit", "TariffCost": 0.0},
+    {"TariffType": "Gas", "TariffUnit": "Pulse", "TariffCost": 1.792},
+    {"TariffType": "Water", "TariffUnit": "Pulse", "TariffCost": 0.014},
+    {"TariffType": "", "TariffUnit": "Pulse", "TariffCost": 0.0}]}
+
+
+def test_real_tariff_wire_names_and_grid_as_eb():
+    t = multi.parse_tariff(REAL_TARIFF)
+    assert t.rate("EB", "Grid") == 8.5   # GRID maps to EB via synonym
+    assert t.rate("DG") == 40.0
+    assert t.rate("Gas") == 1.792 and t.rate("Water") == 0.014
+    assert "" not in t.rates  # blank rows skipped
+
+
+def test_real_resources_empty_values_noted():
+    res = {"Status": "Success", "Data": {
+        "DigitalInputs": [{"Name": "Gas"}, {"Name": "Water"},
+                          {"Name": "Digital Input-3"}, {"Name": "Digital Input-4"}],
+        "Resources": [{"Axis": d, "Value": []} for d in
+                      ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]]}}
+    rep = multi.build({"home": HOME, "tariff": REAL_TARIFF, "resources": res})
+    assert any("configured but returned no readings" in n for n in rep.notes)
+    # Unused "Digital Input-3/4" are not shown as utility rows.
+    assert not any(r.utility.startswith("Digital Input") for r in rep.rows)
+
+
+def test_real_home_month_recompute_against_real_rates():
+    rep = multi.build({"home": HOME, "tariff": REAL_TARIFF})
+    eb_month = [r for r in rep.rows if r.utility.startswith("Power EB") and r.period == "This month"][0]
+    assert eb_month.units == 130.75 and eb_month.expected == round(130.75 * 8.5, 2) or \
+           abs(eb_month.expected - 130.75 * 8.5) < 0.01
+
+
 def test_water_charge_recompute_from_tariff():
     res = {"Data": {"digitalInputs": [{"name": "Water"}],
                     "resources": [{"axis": "m", "value": [{"dI": 10.0}]}]}}
