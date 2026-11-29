@@ -74,7 +74,9 @@ class ReadOnlyELNet(ELNetClient):
         return self.call("DeductionOption", self._mid())
 
     def bill(self, year: int, month: int) -> dict:
-        return self.call("BillingDetails", {"MeterID": self.meter_id, "Month": month, "Year": year})
+        # BillInput serialises as MeterID / BillMonth / BillYear (not Month/Year).
+        return self.call("BillingDetails",
+                         {"MeterID": self.meter_id, "BillMonth": month, "BillYear": year})
 
     def recharges(self, year: int, month: int) -> dict:
         return self.call("RechargeHistory", {"MeterID": self.meter_id, "Month": month, "Year": year})
@@ -115,7 +117,7 @@ def _probe_plan(meter_id, year: int, month: int):
     # A bill for the current month usually isn't generated until the cycle
     # closes, so fetch the previous month, which should exist.
     by, bm = prev_month(year, month)
-    bill_ym = {"MeterID": meter_id, "Month": bm, "Year": by}
+    bill_ym = {"MeterID": meter_id, "BillMonth": bm, "BillYear": by}
     return [
         ("home", "HomeData", mid),
         ("live", "GetLiveUpdates", mid),
