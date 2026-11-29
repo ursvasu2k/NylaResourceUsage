@@ -32,7 +32,7 @@ def test_pure_aes_matches_reference(ks):
 
 def test_pure_aes_matches_app_cipher():
     key, iv = b"A29C4A3EA99E7DE9F2AE3C7D21050D26", b"D9A3DEFBD3B38144"
-    pt = json.dumps({"Access": "Live", "FCMID": "", "Password": "elmm", "UserName": "C2801"},
+    pt = json.dumps({"Access": "Live", "FCMID": "", "Password": "test-password-only", "UserName": "TEST-FLAT"},
                     separators=(",", ":")).encode()
     assert base64.b64encode(aes.encrypt_cbc(pt, key, iv)) == base64.b64encode(_ref(pt, key, iv))
 

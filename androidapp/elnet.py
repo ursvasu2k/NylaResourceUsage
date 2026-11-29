@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import urllib.request
 import urllib.error
 
@@ -18,6 +19,7 @@ AES_IV = b"D9A3DEFBD3B38144"
 HEADERS = {"Content-Type": "application/json; charset=UTF-8", "User-Agent": "okhttp/3.14.9"}
 FORBIDDEN = {"RelayOnOff", "UpdatePowerOnOff", "CreateOrder", "UpdatePassword",
              "ValidateOTPPassword", "NewComplaints", "UpdateComplaints", "Registration"}
+READ_ENDPOINTS = {"login", "HomeData", "BillingDetails", "GetResourcesDetails", "GetResourcesDetailsInCost", "TariffMaster", "SlabDetails"}
 
 
 class ELNetError(Exception):
@@ -36,7 +38,7 @@ class Client:
         self.token = self.meter_id = self.user_id = None
 
     def _post(self, path: str, payload: dict, auth: bool) -> dict:
-        if path in FORBIDDEN:
+        if path not in READ_ENDPOINTS:
             raise ELNetError(f"refusing state-changing endpoint {path}")
         headers = dict(HEADERS)
         if auth:
@@ -51,9 +53,15 @@ class Client:
         except Exception as err:  # noqa: BLE001
             raise ELNetError(f"{path}: {err}") from err
         try:
-            return json.loads(text)
+            result = json.loads(text)
         except json.JSONDecodeError as err:
             raise ELNetError(f"{path}: bad response") from err
+        if not isinstance(result, dict):
+            raise ELNetError(f"{path}: bad response")
+        status = _get(result, "Status")
+        if status is not None and str(status).lower() != "success":
+            raise ELNetError("Login failed. Check your flat ID and password." if path == 'login' else f"{path}: information not supplied")
+        return result
 
     def login(self):
         r = self._post("login", {"Access": "Live", "FCMID": "", "Password": self.password,
@@ -74,11 +82,16 @@ class Client:
         return self._post("BillingDetails",
                           {"MeterID": self.meter_id, "BillMonth": month, "BillYear": year}, auth=True)
 
-    def resources(self, period_code: int = 7) -> dict:
-        # Type 2 = digital resources (gas / water). Mirrors the v3 trend request.
-        return self._post("GetResourcesDetails",
-                          {"MeterID": self.meter_id, "UserId": self.user_id, "Type": 2,
-                           "Input": period_code, "StartDate": "", "EndDate": ""}, auth=True)
+    def resources(self, period_code: int = 7, start="", end="", in_cost=False, resource_type=2) -> dict:
+        result = self._post("GetResourcesDetailsInCost" if in_cost else "GetResourcesDetails",
+                          {"MeterID": self.meter_id, "UserId": self.user_id,
+                           "Input": period_code, "StartDate": start, "EndDate": end,
+                           "Type": resource_type}, auth=True)
+        result['_nyla_query'] = {'Input': period_code, 'StartDate': start, 'EndDate': end, 'Type': resource_type}
+        return result
+
+    def slabs(self):
+        return self._post('SlabDetails', {'MeterID': self.meter_id}, auth=True)
 
     def tariff(self) -> dict:
         return self._post("TariffMaster", {"MeterID": self.meter_id}, auth=True)
@@ -86,8 +99,11 @@ class Client:
 
 # --- tolerant parsing (mirrors nyla_audit.multi, trimmed) --------------------
 def _num(v):
+    if isinstance(v, bool):
+        return None
     try:
-        return float(v)
+        result = float(v)
+        return result if math.isfinite(result) else None
     except (TypeError, ValueError):
         return None
 
@@ -104,6 +120,8 @@ def _get(d, *names):
 
 
 def parse_bill(raw):
+    if _get(raw, 'Status') not in (None, 'Success', 'success'):
+        return None
     d = _get(raw, "Data") if isinstance(_get(raw, "Data"), dict) else raw
     if not isinstance(d, dict):
         return None
@@ -113,9 +131,9 @@ def parse_bill(raw):
         return None
     return {
         "month": str(_get(d, "BillingMonth") or ""),
-        "eb": _num(_get(cost, "EB")) or 0.0, "dg": _num(_get(cost, "DG")) or 0.0,
-        "others": _num(_get(cost, "Others")) or 0.0,
-        "total": total or 0.0,
+        "eb": _num(_get(cost, "EB")), "dg": _num(_get(cost, "DG")),
+        "solar": _num(_get(cost, 'Solar')), "others": _num(_get(cost, "Others")),
+        "total": total, 'eb_units': _num(_get(cons, 'EB')), 'dg_units': _num(_get(cons, 'DG')),
     }
 
 
@@ -154,15 +172,18 @@ def rate_line(rates, keys):
 def home_usage(home_data):
     """Today's and this-month's usage (kWh units) + fixed charges, from HomeData.
 
-    The home screen reports CurrentDay_*/CurrentMonth_* as kWh units (verified
-    against the app); it carries no per-source rupee charge.
+    The original APK uses kWhRec/Del for units and CurrentDay/Month for money.
     """
     g = _get
     return {
-        "day_eb": _num(g(home_data, "CurrentDay_EB")),
-        "day_dg": _num(g(home_data, "CurrentDay_DG")),
-        "month_eb": _num(g(home_data, "CurrentMonth_EB")),
-        "month_dg": _num(g(home_data, "CurrentMonth_DG")),
+        "day_eb": _num(g(home_data, "kWhRecToday")),
+        "day_dg": _num(g(home_data, "kWhDelToday")),
+        "month_eb": _num(g(home_data, "kWhRecMonth")),
+        "month_dg": _num(g(home_data, "kWhDelMonth")),
+        "day_eb_charge": _num(g(home_data, 'CurrentDay_EB')),
+        "day_dg_charge": _num(g(home_data, 'CurrentDay_DG')),
+        "month_eb_charge": _num(g(home_data, 'CurrentMonth_EB')),
+        "month_dg_charge": _num(g(home_data, 'CurrentMonth_DG')),
         "fixed_month": _num(g(home_data, "FixedChargesMonth")),
         "fixed_today": _num(g(home_data, "FixedChargesToday")),
     }

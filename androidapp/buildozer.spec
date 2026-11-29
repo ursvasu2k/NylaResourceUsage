@@ -4,7 +4,8 @@ package.name = nyla
 package.domain = org.nyla.meter
 source.dir = .
 source.include_exts = py
-version = 0.1
+version = 0.2
+android.numeric_version = 10242
 # The toolchain is pinned in the GitHub workflow (buildozer 1.5.0 +
 # python-for-android 2024.1.21, whose default Python 3.11.5 + NDK 25b compiles
 # Kivy 2.3.0). Newer p4a defaults to Python 3.14 / NDK r28, which Kivy 2.3 can't

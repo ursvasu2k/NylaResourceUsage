@@ -15,10 +15,9 @@ TARIFF = {"Data": [
     {"TariffType": "Water", "TariffUnit": "KL", "TariffCost": 50},
 ]}
 BASE = {"tariff": TARIFF, "slabs": {"Data": {"IsSlabAvailable": False}},
-        # CurrentDay_*/CurrentMonth_* are kWh units (verified against the app);
-        # the home screen gives no per-source rupee charge.
-        "home": {"Data": {"EBDGStatus": 1, "MeterBal": 400, "CurrentDay_EB": 2,
-                           "CurrentDay_DG": 0, "CurrentMonth_EB": 100}}}
+        "home": {"Data": {"EBDGStatus": 1, "MeterBal": 400, "kWhRecToday": 2,
+                           "kWhDelToday": 0, "kWhRecMonth": 100, "CurrentDay_EB": 17,
+                           "CurrentDay_DG": 0, "CurrentMonth_EB": 850}}}
 
 
 def item(report, period, name):
@@ -43,12 +42,11 @@ def test_missing_information_is_not_zero_in_any_period():
     assert report.balance is None
 
 
-def test_home_units_are_kwh_and_actual_charge_is_unavailable_and_mode():
-    # The home screen gives units (kWh), not a per-source rupee charge.
+def test_home_units_and_charge_are_separate_fields():
     report = t.build(BASE, TODAY, TODAY)
     grid = item(report, "day", t.UTILITIES[2])
-    assert grid.used == 2 and grid.estimate == 17 and grid.charged is None
-    assert grid.check == "Estimate only — actual charge unavailable"
+    assert grid.used == 2 and grid.estimate == 17 and grid.charged == 17
+    assert grid.check == "Matches within Rs 1"
     assert report.mode == "Generator power (DG)"
     assert item(report, "day", t.UTILITIES[3]).used == 0
     assert item(report, "current", "Others").charged is None
@@ -175,9 +173,7 @@ def test_cli_saved_report_has_separate_utility_views(tmp_path, capsys):
                  '--date', '2026-11-29', '--as-of', '2026-11-29', '--html', str(target)]) == 0
     output = target.read_text(encoding='utf-8')
     assert all(label in output for label in ('Gas', 'Water', 'Current bill so far', 'Week', 'Month', 'Others'))
-    # Day grid: 2 kWh x 8.5 = Rs 17.00 estimate; the home screen gives no actual
-    # per-source charge, so this is an estimate only (not a false "match").
-    assert 'Rs 17.00' in output and 'Estimate only' in output
+    assert 'Rs 17.00' in output and 'Matches within Rs 1' in output
     assert 'Not available' in capsys.readouterr().out
 
 
@@ -356,19 +352,19 @@ def test_extra_difference_and_others_are_distinct_and_unknown_is_not_zero():
     grid.charged = 75
     assert grid.extra_text == 'Rs 10.00 below estimate'
     grid.charged = None
-    assert grid.extra_text.startswith('Cannot assess')
+    assert grid.extra_text.startswith('Cannot check')
     others = t.Item('Others', charged=250)
-    assert '250.00' in others.extra_text and 'unitemised' in others.extra_text
+    assert '250.00' in others.extra_text and 'no breakdown given' in others.extra_text
     assert others.difference is None
     grid.charged, grid.estimate = 100, 85
     grid.comparison = False
-    assert 'verify period rate / conversion' in grid.extra_text
+    assert 'confirm that month’s price / meter-count conversion' in grid.extra_text
 
 
 def test_differences_match_displayed_paise_and_do_not_label_rounding_as_hidden():
     row = t.Item('Grid power (AC / EB)', estimate=1773.015, charged=1773.03)
     assert row.difference == 0.01
-    assert 'within Rs 1 tolerance' in row.extra_text
+    assert 'within Rs 1 rounding allowance' in row.extra_text
 
 
 def test_unit_rates_are_always_visible_and_power_units_are_clear():
@@ -378,7 +374,7 @@ def test_unit_rates_are_always_visible_and_power_units_are_clear():
     assert rates['Generator power (DG)'] == 'Rs 40 / kWh'
     assert rates['Gas'] == 'Rs 1.792 / Pulse'
     assert rates['Water'] == 'Rs 50 / KL'
-    assert 'Server unit rates' in t.render_text(report)
+    assert 'Listed prices' in t.render_text(report)
     assert 'Extra / Others to explain' in t.render_html(report)
 
 
@@ -389,4 +385,4 @@ def test_bill_total_difference_is_exposed_without_folding_it_into_others():
     period = next(p for p in report.periods if p.key == 'bill_2026-10')
     assert period.bill_residual == 15
     assert next(i for i in period.items if i.name == 'Others').charged == 100
-    assert 'Unreconciled bill difference' in t.render_html(report)
+    assert 'Bill total minus the listed charges' in t.render_html(report)

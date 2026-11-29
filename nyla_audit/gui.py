@@ -82,7 +82,7 @@ def show_period_grid(parent, period, notes):
             warning_labels.append(warning)
     grid = tk.Frame(body, background="#d8e2eb")
     grid.pack(fill="x")
-    headings = ("Utility", "Consumption", "Rate per unit", "Expected cost (estimate)", "Actual charged", "Extra / Others to explain", "Explanation")
+    headings = ("Utility", "Consumption", "Rate per unit", "Expected cost (estimate)", "Amount charged", "Extra / Others to explain", "Explanation")
     weights = (13, 15, 11, 12, 12, 17, 20)
     for col, weight in enumerate(weights):
         grid.columnconfigure(col, weight=weight, uniform="table")
@@ -231,7 +231,7 @@ def main() -> int:
     def show_report(report):
         current[0] = report
         summary.config(text=f"Power mode at latest reading: {report.mode}    |    Prepaid balance: {transparency.money(report.balance)}")
-        rates.config(text="Server unit rates: " + "   |   ".join(f"{name}: {rate}" for name, rate in report.rates))
+        rates.config(text="Listed prices: " + "   |   ".join(f"{name}: {rate}" for name, rate in report.rates))
         for tab_id in tabs.tabs():
             tabs.nametowidget(tab_id).destroy()
         for period in report.periods:

@@ -98,18 +98,18 @@ class Item:
     @property
     def extra_text(self):
         if self.name == "Others":
-            return "Not supplied" if self.charged is None else f"{money(self.charged)} — unitemised; ask for breakdown"
+            return "Not supplied" if self.charged is None else f"{money(self.charged)} — no breakdown given; ask the facilities team"
         if self.reporting_issue_since:
-            return "Cannot assess — reporting gap"
+            return "Cannot check — water readings may be missing"
         if self.difference is None:
-            return "Cannot assess — missing charge or expected cost"
+            return "Cannot check — charge or estimate missing"
         delta = self.difference
         if abs(delta) < 0.005:
             return "Rs 0.00 — matches estimate" if self.comparison else "Rs 0.00 vs current-rate estimate; verify period rate"
         suffix = "above" if delta > 0 else "below"
-        caveat = "; within Rs 1 tolerance" if abs(delta) <= 1 else ""
+        caveat = "; within Rs 1 rounding allowance" if abs(delta) <= 1 else ""
         if not self.comparison:
-            caveat += "; verify period rate / conversion"
+            caveat += "; confirm that month’s price / meter-count conversion"
         return f"{money(abs(delta))} {suffix} estimate{caveat}"
 
 
@@ -393,18 +393,21 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
                 if not multi.data_of(data.get("resources_cost")):
                     item.detail += " No separate charges returned."
             if observation_date == as_of and key in ("current", "day", "month") and is_power:
-                # Verified against the APK: HomeUserFragment.onResponse reads
-                # getCurrentDay/MonthEB/DG and setHomeUserData displays them with
-                # "kWh". So CurrentDay_*/CurrentMonth_* are UNITS, not rupees, and
-                # the home screen carries no per-source rupee charge.
-                reported = value(home, ("CurrentDay_" if key == "day" else "CurrentMonth_") + typ)
+                # HomeUserFragment displays kWhRec/Del as units. Its callback
+                # formats CurrentDay/Month amounts with the currency symbol.
+                unit_field = ("kWhRec" if typ == "EB" else "kWhDel") + ("Today" if key == "day" else "Month")
+                reported = value(home, unit_field)
+                charge = value(home, ("CurrentDay_" if key == "day" else "CurrentMonth_") + typ)
+                if charge is not None:
+                    item.charged = charge
                 if reported is not None:
                     if item.used is None:
                         item.used = reported
-                        item.detail = ("Units (kWh) from the home screen. The home screen gives no "
-                                       "per-source rupee charge; the monthly bill is the source of the actual charge.")
+                        item.detail = "Usage and amount charged are separate readings from the home screen."
                     elif abs(item.used - reported) > 0.01:
                         item.detail += f" Home screen reports {reported:g} kWh, which differs from the dated total; this report uses dated usage. Confirm the difference."
+                    elif charge is not None:
+                        item.detail += " Amount charged comes from the home screen."
             if bill and is_power:
                 item.used = value(multi.g(bill, "Consumption"), typ)
                 item.charged = value(multi.g(bill, "Cost"), typ)
@@ -466,7 +469,7 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
 def render_text(statement, period="all"):
     lines = ["MY UTILITY USAGE AND CHARGES", f"Selected date: {statement.as_of} | {statement.source}",
              f"Power mode at saved/latest reading: {statement.mode}", f"Prepaid balance: {money(statement.balance)}"]
-    lines += ["Server unit rates: " + " | ".join(f"{n}: {r}" for n, r in statement.rates)]
+    lines += ["Listed prices: " + " | ".join(f"{n}: {r}" for n, r in statement.rates)]
     for p in statement.periods:
         if period != "all" and p.key != period:
             continue
@@ -480,7 +483,7 @@ def render_text(statement, period="all"):
         if p.bill_total is not None:
             lines.append(f"Server bill total: {money(p.bill_total)}")
         if p.bill_residual is not None and abs(p.bill_residual) > 1:
-            lines.append(f"Unreconciled bill difference (total minus itemised charges): {money(p.bill_residual)}. Ask for an explanation.")
+            lines.append(f"Bill total minus the listed charges: {money(p.bill_residual)}. Ask for an explanation.")
     lines += ["", "DAY-WISE WATER HISTORY — raw server counts, not confirmed consumption during a reporting gap"]
     lines += [f"{d.day}: {d.reading} | {d.status}" for d in statement.water_history]
     lines += ["", *statement.notes]
@@ -503,10 +506,10 @@ def render_html(statement, period="all"):
                         f"<td>{e(item.extra_text)}</td><td><strong>{e(item.check)}</strong>{difference}<br><small>{e(item.detail)}</small></td></tr>")
         total = f"<p>Server bill total: <strong>{e(money(p.bill_total))}</strong></p>" if p.bill_total is not None else "<p>A complete actual total is unavailable. Missing amounts are not counted as zero.</p>"
         if p.bill_residual is not None and abs(p.bill_residual) > 1:
-            total += f'<p class="issue-banner">Unreconciled bill difference (total minus itemised charges): {e(money(p.bill_residual))}. Ask for an explanation.</p>'
+            total += f'<p class="issue-banner">Bill total minus the listed charges: {e(money(p.bill_residual))}. Ask for an explanation.</p>'
         warnings = ''.join(f'<p class="issue-banner" role="alert">{e(i.check)}. Zero reported does not mean no water was used.</p>' for i in p.items if i.reporting_issue_since)
         sections.append(f'<section id="{e(p.key)}"><h2>{e(p.title)}</h2><p>{p.start:%d %b %Y} – {p.end:%d %b %Y}</p>{warnings}'
-                        f'<div class="scroll"><table><thead><tr><th>Utility</th><th>Used</th><th>Server rate</th><th>Actual charged</th><th>Expected cost (estimate)</th><th>Extra / Others to explain</th><th>What this means</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>{total}</section>')
+                        f'<div class="scroll"><table><thead><tr><th>Utility</th><th>Used</th><th>Listed price</th><th>Amount charged</th><th>Expected cost (estimate)</th><th>Extra / Others to explain</th><th>What this means</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>{total}</section>')
     navigation.append('<a href="#water-history">Day-wise water history</a>')
     history_rows = ''.join(f'<tr class="{"reporting-issue" if d.gap else ""}"><td>{d.day:%d %b %Y}</td><td>{e(d.reading)}</td><td>{e(d.status)}</td></tr>' for d in statement.water_history)
     sections.append('<section id="water-history"><h2>Day-wise water history</h2><p>Raw server readings. Zero reported during the flagged gap does not establish zero consumption.</p>'

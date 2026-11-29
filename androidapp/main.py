@@ -1,10 +1,8 @@
-"""Nyla — one-screen Android app: log in, see your bills, 'Others' highlighted.
-
-Read-only. Your password goes only to your community's ELNet server to log in.
-Built with Kivy; no native dependencies (pure-Python AES).
-"""
+"""Read-only utility statements in language residents can understand."""
+import json
 import threading
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -12,274 +10,300 @@ from kivy.core.window import Window
 from kivy.metrics import dp
 from kivy.graphics import Color, Rectangle
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.uix.button import Button
+from kivy.uix.spinner import Spinner
 
 import elnet
+import reporting as report
 
 DEFAULT_SERVER = "http://43.225.25.220:8091"
 MONTHS = 12
-
-# Light theme (Kivy's default window is black, which made dark text invisible).
 BG_PAGE = (0.96, 0.97, 0.98, 1)
 INK = (0.10, 0.15, 0.20, 1)
 MUTED = (0.33, 0.40, 0.47, 1)
 BROWN = (0.47, 0.25, 0.0, 1)
 HEAD_BG = (0.85, 0.89, 0.93, 1)
 HILITE = (1.0, 0.93, 0.70, 1)
+GOOD = (0.89, 0.96, 0.91, 1)
 ACCENT = (0.11, 0.42, 0.60, 1)
 
 
-class Cell(Label):
-    """A table cell: fixed height, readable, optional background colour."""
-    def __init__(self, text, bg=None, bold=False, align="right", **kw):
-        super().__init__(text=str(text), size_hint_y=None, height=dp(40),
-                         color=INK, bold=bold, font_size=dp(13), **kw)
-        self.halign, self.valign = align, "middle"
-        self._bg = bg
-        if bg:
-            with self.canvas.before:
-                self._color = Color(*bg)
-                self._rect = Rectangle(pos=self.pos, size=self.size)
-        self.bind(pos=self._sync, size=self._sync)
-
-    def _sync(self, *_):
-        self.text_size = (self.width - dp(8), self.height)
-        if self._bg:
-            self._rect.pos, self._rect.size = self.pos, self.size
-
-
 def wrap_label(text, color=INK, font=14, bold=False):
-    lbl = Label(text=text, color=color, markup=True, bold=bold, font_size=dp(font),
+    # Server text is plain text, never executable Kivy markup.
+    lbl = Label(text=str(text), color=color, bold=bold, font_size=dp(font),
                 size_hint_y=None, halign="left", valign="middle")
-    lbl.bind(width=lambda w, *_: setattr(w, "text_size", (w.width, None)),
-             texture_size=lambda w, s: setattr(w, "height", s[1] + dp(8)))
+    lbl.bind(width=lambda w, *_: setattr(w, "text_size", (max(dp(20), w.width), None)),
+             texture_size=lambda w, size: setattr(w, "height", size[1] + dp(10)))
     return lbl
 
 
-def fetch(server, username, password, months=MONTHS):
-    c = elnet.Client(server, username, password)
-    c.login()
-    balance = mode = None
-    usage = {}
+class Table(BoxLayout):
+    """Rows expand to show every word; values are never cut off or rounded away."""
+    def __init__(self, headings, weights=None, **kwargs):
+        super().__init__(orientation='vertical', size_hint_y=None, spacing=dp(1), **kwargs)
+        self.weights = weights or [1] * len(headings)
+        self.bind(minimum_height=self.setter('height'))
+        self.add_row(headings, bg=HEAD_BG, bold=True)
+
+    def add_row(self, values, bg=None, bold=False):
+        row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(1))
+        for text, weight in zip(values, self.weights):
+            cell = Label(text=str(text), color=INK, bold=bold, font_size=dp(13),
+                         size_hint_x=weight, halign='left', valign='middle', padding=(dp(6), dp(6)))
+            if bg:
+                with cell.canvas.before:
+                    Color(*bg)
+                    rect = Rectangle(pos=cell.pos, size=cell.size)
+                cell.bind(pos=lambda w, *_args, r=rect: setattr(r, 'pos', w.pos),
+                          size=lambda w, *_args, r=rect: setattr(r, 'size', w.size))
+            cell.bind(width=lambda w, *_: setattr(w, 'text_size', (max(dp(10), w.width-dp(12)), None)))
+            cell.bind(texture_size=lambda *_args, owner=row: setattr(owner, 'height',
+                      max([dp(38)] + [c.texture_size[1]+dp(18) for c in owner.children])))
+            row.add_widget(cell)
+        self.add_widget(row)
+
+
+def fetch(server, username, password, months=MONTHS, today=None, known_since=None):
+    today = today or date.today()
+    client = elnet.Client(server, username, password)
+    client.login()
+    result = {'today': today, 'balance': None, 'mode': 'Not shared', 'usage': {},
+              'rows': [], 'rates': {}, 'power_points': {}, 'power_cost_points': {},
+              'resource_points': {}, 'resource_cost_points': {}, 'water_gaps': [],
+              'flat_rate_confirmed': False, 'messages': []}
     try:
-        home = elnet._get(c.home(), "Data") or {}
-        balance = elnet._num(elnet._get(home, "MeterBal", "Balance"))
-        status = elnet._get(home, "EBDGStatus")
-        mode = {0: "Grid (AC/EB)", 1: "Generator (DG)"}.get(status if status is None else int(status), "-")
-        usage = elnet.home_usage(home)
+        home = elnet._get(client.home(), 'Data') or {}
+        result['balance'] = elnet._num(elnet._get(home, 'MeterBal', 'Balance'))
+        mode = elnet._num(elnet._get(home, 'EBDGStatus'))
+        result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator'}.get(mode, 'Not shared')
+        result['usage'] = elnet.home_usage(home)
+    except elnet.ELNetError:
+        result['messages'].append('The latest electricity reading could not be loaded.')
+    try:
+        result['rates'] = elnet.tariff_rates(client.tariff())
+    except elnet.ELNetError:
+        result['messages'].append('Prices could not be loaded. Ask the facilities team for the rate card.')
+    try:
+        rules = elnet._get(client.slabs(), 'Data') or {}
+        flag = elnet._get(rules, 'IsSlabAvailable')
+        result['flat_rate_confirmed'] = flag in (False, 0, 'false', 'False')
     except elnet.ELNetError:
         pass
-    rows, y, m = [], *elnet.prev_month(date.today().year, date.today().month)
+    start = min(today.replace(day=1), today-timedelta(days=today.weekday()))
+    for key, kind, cost in [('power_points', 1, False), ('resource_points', 2, False),
+                            ('power_cost_points', 1, True), ('resource_cost_points', 2, True)]:
+        try:
+            raw = client.resources(period_code=1, start=start.isoformat(), end=today.isoformat(),
+                                   in_cost=cost, resource_type=kind)
+            points = report.dated_resources(raw)
+            result[key] = {('eb' if k == 'grid' else k): v for k, v in points.items()}
+        except elnet.ELNetError:
+            if cost and kind == 2:
+                result['messages'].append('The server has not shared separate gas and water charges. Estimates are not actual deductions.')
+    water = result['resource_points'].get('water', {})
+    result['water_gaps'] = report.water_gaps(water, known_since)
+    y, m = elnet.prev_month(today.year, today.month)
     for _ in range(months):
         try:
-            b = elnet.parse_bill(c.bill(y, m))
-            if b:
-                rows.append(b)
+            bill = elnet.parse_bill(client.bill(y, m))
+            if bill:
+                bill['month'] = bill['month'] or f'{y}-{m:02d}'
+                result['rows'].append(bill)
         except elnet.ELNetError:
             pass
         y, m = elnet.prev_month(y, m)
-    rows.reverse()
-    res_names, res_totals = [], {}
-    try:
-        res_names, res_totals = elnet.resource_totals(c.resources())
-    except elnet.ELNetError:
-        pass
-    rates = {}
-    try:
-        rates = elnet.tariff_rates(c.tariff())
-    except elnet.ELNetError:
-        pass
-    return {"balance": balance, "mode": mode, "rows": rows, "usage": usage,
-            "res_names": res_names, "res_totals": res_totals, "rates": rates}
+    result['rows'].reverse()
+    return result
 
 
 class Nyla(App):
     def build(self):
-        self.title = "Nyla - my meter charges"
+        self.title = 'Nyla - my utility charges'
         Window.clearcolor = BG_PAGE
-        self.root = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
+        self.root = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(8))
         self._login_screen()
         return self.root
 
     def _login_screen(self):
         self.root.clear_widgets()
-        self.root.add_widget(Label(text="[b]Check my ELNet charges[/b]", markup=True,
-                                   font_size=dp(22), size_hint_y=None, height=dp(48), color=INK))
+        self.root.add_widget(wrap_label('My home’s utility charges', font=22, bold=True))
         self.server = TextInput(text=DEFAULT_SERVER, multiline=False, size_hint_y=None, height=dp(46))
-        self.user = TextInput(hint_text="Flat / User ID (e.g. C2801)", multiline=False,
-                              size_hint_y=None, height=dp(46))
-        self.pw = TextInput(hint_text="Password", password=True, multiline=False,
-                            size_hint_y=None, height=dp(46))
-        for w in (Label(text="Server", size_hint_y=None, height=dp(20), color=MUTED, halign="left"),
-                  self.server, self.user, self.pw):
-            self.root.add_widget(w)
-        self.btn = Button(text="Show my charges", size_hint_y=None, height=dp(52),
-                          background_normal="", background_color=ACCENT, color=(1, 1, 1, 1))
-        self.btn.bind(on_release=self._go)
+        self.user = TextInput(hint_text='Your flat / user ID', multiline=False, size_hint_y=None, height=dp(46))
+        self.pw = TextInput(hint_text='Your password', password=True, multiline=False, size_hint_y=None, height=dp(46))
+        self.root.add_widget(wrap_label('Community server address', color=MUTED, font=12))
+        for field in (self.server, self.user, self.pw):
+            self.root.add_widget(field)
+        self.btn = self.button('Show my usage and charges', self._go)
         self.root.add_widget(self.btn)
-        self.status = Label(text="", color=(0.7, 0, 0, 1), size_hint_y=None, height=dp(28))
+        self.status = wrap_label('', color=BROWN)
         self.root.add_widget(self.status)
-        self.root.add_widget(wrap_label(
-            "Read-only. Your password is sent only to your server to log in. "
-            "Everyone uses their own login.", color=MUTED, font=12))
-        self.root.add_widget(Label())  # spacer pushes content up
+        self.root.add_widget(wrap_label('We only read your utility records. Your password is used to sign in and is not saved.', color=MUTED, font=12))
+        self.root.add_widget(Label())
+
+    def button(self, text, callback):
+        button = Button(text=text, size_hint_y=None, height=dp(46), background_normal='',
+                        background_color=ACCENT, color=(1, 1, 1, 1), font_size=dp(13))
+        button.bind(on_release=callback)
+        return button
 
     def _go(self, *_):
-        s, u, p = self.server.text.strip(), self.user.text.strip(), self.pw.text
-        if not u or not p:
-            self.status.text = "Enter your flat id and password."
+        server, user, password = self.server.text.strip(), self.user.text.strip(), self.pw.text
+        if not server or not user or not password:
+            self.status.text = 'Enter the server address, your flat ID and password.'
             return
         self.btn.disabled = True
-        self.status.text = "Connecting..."
-        threading.Thread(target=self._work, args=(s, u, p), daemon=True).start()
+        self.status.text = 'Loading your readings and bills...'
+        threading.Thread(target=self._work, args=(server, user, password), daemon=True).start()
 
-    def _work(self, s, u, p):
+    def _known_since(self, server, user):
         try:
-            result = fetch(s, u, p)
-        except elnet.ELNetError as err:
-            Clock.schedule_once(lambda *_: self._fail(str(err)))
-        except Exception as err:  # noqa: BLE001
-            Clock.schedule_once(lambda *_: self._fail(f"Error: {err}"))
-        else:
-            Clock.schedule_once(lambda *_: self._results(result))
+            state = json.loads((Path(self.user_data_dir) / 'reading-notes.json').read_text())
+            return report.parse_date(state.get(report.account_key(server, user)))
+        except (OSError, ValueError):
+            return None
 
-    def _fail(self, msg):
+    def _work(self, server, user, password):
+        try:
+            data = fetch(server, user, password, known_since=self._known_since(server, user))
+            data['account_key'] = report.account_key(server, user)
+        except Exception as err:
+            # Bind the message now: Python clears err after the except block.
+            message = 'Could not sign in. Check your flat ID, password and server address.' if '401' in str(err) or 'login' in str(err).lower() else 'Could not load your readings. Check your connection and try again.'
+            Clock.schedule_once(lambda _dt, msg=message: self._fail(msg))
+        else:
+            Clock.schedule_once(lambda _dt, result=data: self._results(result))
+
+    def _fail(self, message):
         self.btn.disabled = False
-        self.status.text = f"Failed: {msg}"
+        self.status.text = message
 
     def _results(self, data):
         self.data = data
+        if data['water_gaps']:
+            path = Path(self.user_data_dir) / 'reading-notes.json'
+            try:
+                state = json.loads(path.read_text()) if path.exists() else {}
+                state[data['account_key']] = max(first for first, _ in data['water_gaps']).isoformat()
+                path.write_text(json.dumps(state))
+            except (OSError, ValueError):
+                pass
         self.root.clear_widgets()
-        bal = "-" if data["balance"] is None else f"Rs {data['balance']:,.2f}"
-        self.root.add_widget(wrap_label(
-            f"[b]Balance:[/b] {bal}    [b]Mode:[/b] {data['mode']}", color=INK, font=15))
-
-        nav = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
-        for key, label in (("bills", "Monthly bills"), ("today", "Today & month"),
-                           ("gw", "Gas & water")):
-            b = Button(text=label, background_normal="", color=(1, 1, 1, 1),
-                       background_color=ACCENT, font_size=dp(12))
-            b.bind(on_release=lambda _w, k=key: self._show(k))
-            nav.add_widget(b)
+        self.root.add_widget(wrap_label(f"Prepaid balance: {report.money(data['balance'])}\nPower now: {data['mode']}", font=15, bold=True))
+        nav = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(3))
+        for key, label in [('overview', 'Usage & costs'), ('water', 'Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
+            nav.add_widget(self.button(label, lambda _w, k=key: self._show(k)))
         self.root.add_widget(nav)
-
         self.content = ScrollView()
         self.root.add_widget(self.content)
+        self.root.add_widget(self.button('Sign out', self._logout))
+        self.period = 'month'
+        self._show('overview')
 
-        back = Button(text="Log out", size_hint_y=None, height=dp(44),
-                      background_normal="", background_color=(0.80, 0.84, 0.88, 1), color=INK)
-        back.bind(on_release=lambda *_: self._login_screen())
-        self.root.add_widget(back)
-        self._show("bills")
+    def _logout(self, *_):
+        self.pw.text = ''
+        self.data = {}
+        self._login_screen()
 
     def _col(self):
-        box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6), padding=(0, dp(4)))
-        box.bind(minimum_height=box.setter("height"))
+        box = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(8))
+        box.bind(minimum_height=box.setter('height'))
         return box
 
     def _show(self, key):
         self.content.clear_widgets()
         box = self._col()
-        {"bills": self._view_bills, "today": self._view_today, "gw": self._view_gw}[key](box)
-        self._rates_legend(box)
+        {'overview': self._overview, 'water': self._water, 'bills': self._bills, 'rates': self._rates}[key](box)
         self.content.add_widget(box)
+        self.content.scroll_y = 1
 
-    def _rates_legend(self, box):
-        """Plain-language rate card shown at the end of every tab."""
-        r = self.data.get("rates", {})
-        ac = elnet.rate_line(r, ("grid", "eb", "mains"))
-        dc = elnet.rate_line(r, ("dg", "generator", "diesel"))
-        gas = elnet.rate_line(r, ("gas",))
-        water = elnet.rate_line(r, ("water",))
-        box.add_widget(Label(size_hint_y=None, height=dp(6)))  # small gap
-        box.add_widget(wrap_label("[b]Rates charged (per unit)[/b]", color=INK, font=14))
-        for name, val in (("AC - Grid power (EB)", ac), ("DC - Generator power (DG)", dc),
-                          ("Gas", gas), ("Water", water)):
-            miss = "Facilities Team" in val
-            box.add_widget(wrap_label(f"[b]{name}:[/b]  {val}",
-                                      color=(BROWN if miss else INK), font=13))
+    def _card(self, box, title, values, warning=False):
+        box.add_widget(wrap_label(title, bold=True, font=17, color=BROWN if warning else INK))
+        table = Table(['Item', 'Your reading / amount'], weights=[0.4, 0.6])
+        for label, value in values:
+            table.add_row([label, value], bg=HILITE if warning else None)
+        box.add_widget(table)
 
-    def _view_bills(self, box):
-        rows = self.data["rows"]
-        total_others = sum(r["others"] for r in rows)
-        total_eb = sum(r["eb"] for r in rows) or 0
-        pct = (100 * total_others / total_eb) if total_eb else 0
-        box.add_widget(wrap_label(
-            f"[b]Others[/b] over {len(rows)} months: [b]Rs {total_others:,.0f}[/b] "
-            f"({pct:.0f}% of electricity). Ask the committee to itemise it.", color=BROWN, font=13))
-        grid = GridLayout(cols=6, size_hint_y=None, spacing=dp(1))
-        grid.bind(minimum_height=grid.setter("height"))
-        for h in ("Month", "EB Rs", "DG Rs", "OTHERS", "Total", "Oth%"):
-            grid.add_widget(Cell(h, bg=HEAD_BG, bold=True, align="center"))
-        for r in rows:
-            opct = (100 * r["others"] / r["total"]) if r["total"] else 0
-            bg = HILITE if r["total"] and r["others"] > 0.25 * r["total"] else None
-            grid.add_widget(Cell(r["month"] or "-", bg=bg, align="left"))
-            for val, bold in ((r["eb"], False), (r["dg"], False), (r["others"], True), (r["total"], False)):
-                grid.add_widget(Cell(f"{val:.0f}", bold=bold, bg=bg))
-            grid.add_widget(Cell(f"{opct:.0f}%", bg=bg))
-        box.add_widget(grid)
-        box.add_widget(wrap_label(
-            "'Others' has no server breakdown - that is the figure to question.", color=MUTED, font=12))
+    def _warning(self, box, start, end):
+        gap = report.gap_for(self.data['water_gaps'], start, end)
+        if gap:
+            box.add_widget(wrap_label(f'Water readings may be missing since {gap:%d %B %Y}. A zero on the server does not mean you used no water. Ask the facilities team to check the meter and its connection.', color=BROWN, bold=True))
+        return gap
 
-    def _view_today(self, box):
-        u = self.data["usage"]
-        box.add_widget(wrap_label("[b]Electricity used (units, kWh)[/b]", color=INK, font=14))
-        grid = GridLayout(cols=3, size_hint_y=None, spacing=dp(1))
-        grid.bind(minimum_height=grid.setter("height"))
-        for h in ("Period", "Grid (EB)", "Generator (DG)"):
-            grid.add_widget(Cell(h, bg=HEAD_BG, bold=True, align="center"))
-        def kwh(v):
-            return "-" if v is None else f"{v:.2f}"
-        grid.add_widget(Cell("Today", align="left"))
-        grid.add_widget(Cell(kwh(u.get("day_eb"))))
-        grid.add_widget(Cell(kwh(u.get("day_dg"))))
-        grid.add_widget(Cell("This month", align="left"))
-        grid.add_widget(Cell(kwh(u.get("month_eb"))))
-        grid.add_widget(Cell(kwh(u.get("month_dg"))))
-        box.add_widget(grid)
-        fm = u.get("fixed_month")
-        box.add_widget(wrap_label(
-            f"Fixed charges this month: [b]{'-' if fm is None else f'Rs {fm:,.2f}'}[/b]",
-            color=INK, font=13))
-        box.add_widget(wrap_label(
-            "These are units (kWh), not rupees. The home screen gives no per-source "
-            "rupee charge - the actual charges are on the monthly bill. Daily/weekly "
-            "history is not provided by this server.", color=MUTED, font=12))
+    def _overview(self, box):
+        controls = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(4))
+        for key, label in [('day', 'Today'), ('week', 'This week'), ('month', 'This month')]:
+            controls.add_widget(self.button(label, lambda _w, k=key: self._period(k)))
+        box.add_widget(controls)
+        today = self.data['today']
+        start = today if self.period == 'day' else today-timedelta(days=today.weekday()) if self.period == 'week' else today.replace(day=1)
+        box.add_widget(wrap_label(f'{start:%d %b %Y} to {today:%d %b %Y}', color=MUTED))
+        self._warning(box, start, today)
+        for name, values in report.power_rows(self.data, self.period):
+            self._card(box, name, values)
+        for name, values in report.resource_rows(self.data, self.period):
+            self._card(box, name, values, warning=name == 'Water' and bool(report.gap_for(self.data['water_gaps'], start, today)))
+        self._card(box, 'Other charges', [('Amount charged', 'Not shared for this period'),
+                    ('What it includes', 'Ask for a breakdown. It may include gas, water, maintenance or common-area charges.')])
+        box.add_widget(wrap_label('Expected cost means usage × the listed price. A difference needs an explanation; it does not prove overcharging. Gas/water estimates assume one meter count per price-list pulse. Confirm this with the facilities team. Water estimates are not shown for a possible reporting gap.', color=MUTED, font=12))
+        for message in self.data['messages']:
+            box.add_widget(wrap_label(message, color=MUTED, font=12))
 
-    def _view_gw(self, box):
-        names, totals = self.data["res_names"], self.data["res_totals"]
-        shown = [n for n in names if not n.lower().startswith(("digital input", "input "))]
-        if not shown:
-            box.add_widget(wrap_label(
-                "The server did not return any gas or water meters for your flat.",
-                color=BROWN, font=13))
+    def _period(self, key):
+        self.period = key
+        self._show('overview')
+
+    def _water(self, box):
+        box.add_widget(wrap_label('Water readings, day by day', font=18, bold=True))
+        today = self.data['today']
+        self._warning(box, today.replace(day=1), today)
+        box.add_widget(wrap_label('These are the counts sent by the meter system, not litres. During the highlighted gap, actual water use is unknown.', color=MUTED, font=12))
+        table = Table(['Date', 'Server count', 'What it means'], weights=[0.23, 0.22, 0.55])
+        for day, reading, meaning, gap, last in report.water_history(self.data):
+            table.add_row([day.strftime('%d %b'), 'No reading' if reading is None else f'{reading:,.0f}', meaning], bg=HILITE if gap else GOOD if last else None)
+        box.add_widget(table)
+
+    def _rates(self, box):
+        box.add_widget(wrap_label('Prices listed by your community', font=18, bold=True))
+        for label, keys in [('Regular electricity (Grid)', ('grid', 'eb', 'mains')),
+                            ('Backup electricity (Generator)', ('dg', 'generator', 'diesel')),
+                            ('Gas', ('gas',)), ('Water', ('water',))]:
+            self._card(box, label, [('Listed price', elnet.rate_line(self.data['rates'], keys))])
+        box.add_widget(wrap_label('One electricity unit means 1 kWh. A gas/water pulse is one meter count; it does not by itself tell us litres or cubic metres. Ask the facilities team for the conversion, approved rate card, taxes and fixed charges.', color=MUTED, font=12))
+
+    def _bills(self, box):
+        rows = self.data['rows']
+        box.add_widget(wrap_label('Your past monthly bills', font=18, bold=True))
+        if not rows:
+            box.add_widget(wrap_label('No monthly bills could be loaded. Try again later.'))
             return
-        grid = GridLayout(cols=2, size_hint_y=None, spacing=dp(1))
-        grid.bind(minimum_height=grid.setter("height"))
-        for h in ("Utility", "Reading (meter units)"):
-            grid.add_widget(Cell(h, bg=HEAD_BG, bold=True, align="center"))
-        any_data = False
-        for n in shown:
-            grid.add_widget(Cell(n, align="left"))
-            v = totals.get(n)
-            any_data = any_data or v is not None
-            grid.add_widget(Cell("No reading" if v is None else f"{v:.2f}"))
-        box.add_widget(grid)
-        if not any_data:
-            box.add_widget(wrap_label(
-                "Your gas and water meters are configured but the server returns no "
-                "readings. You are billed for usage you cannot see - raise this with "
-                "the committee.", color=BROWN, font=12))
-        else:
-            box.add_widget(wrap_label(
-                "Readings are raw meter counts (pulses), not litres or cubic metres. "
-                "Ask the committee for the conversion and the per-unit rate.", color=MUTED, font=12))
+        selector = Spinner(text=rows[-1]['month'], values=[r['month'] for r in reversed(rows)], size_hint_y=None, height=dp(46))
+        detail = self._col()
+        def fill(_widget, month):
+            detail.clear_widgets()
+            bill = next(r for r in rows if r['month'] == month)
+            detail.add_widget(wrap_label(f"Bill total: {report.money(bill['total'])}", bold=True))
+            for code, label, aliases in [('eb', 'Regular electricity', ('grid', 'eb')), ('dg', 'Backup electricity', ('dg', 'generator'))]:
+                units = bill[code+'_units']; price = report.rate(self.data['rates'], *aliases)
+                expected = units*price if units is not None and price is not None and self.data['flat_rate_confirmed'] else None
+                self._card(detail, label, [('Used', report.UNKNOWN if units is None else f'{units:,.3f} electricity units'),
+                    ('Expected at listed price', report.money(expected)), ('Amount charged', report.money(bill[code])),
+                    ('Difference', report.comparison(bill[code], expected))])
+            self._card(detail, 'Other charges', [('Amount charged', report.money(bill['others'])),
+                ('What it includes', 'No breakdown was shared. Ask how much is gas, water, maintenance and any other service.')], warning=bool(bill['others']))
+            detail.add_widget(wrap_label('The expected amounts use the current listed prices. Confirm the prices for that bill month before deciding there is an extra charge. Other charges and calculated differences are separate; do not add them together.', color=MUTED, font=12))
+        selector.bind(text=fill)
+        box.add_widget(selector);box.add_widget(detail);fill(selector, selector.text)
+        box.add_widget(wrap_label('Bill history — amounts in rupees', bold=True))
+        table = Table(['Month', 'Power', 'Other charges', 'Total'])
+        for bill in rows:
+            power = bill['eb']+bill['dg'] if bill['eb'] is not None and bill['dg'] is not None else None
+            fmt = lambda n: 'Not shared' if n is None else f'{n:,.2f}'
+            table.add_row([bill['month'], fmt(power), fmt(bill['others']), fmt(bill['total'])])
+        box.add_widget(table)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     Nyla().run()
