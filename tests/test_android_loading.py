@@ -1,6 +1,7 @@
 """A slow history request must not hide the latest Grid/DG reading."""
 from datetime import date, timedelta
 from types import SimpleNamespace
+from types import MethodType
 import time
 
 import pytest
@@ -162,3 +163,41 @@ def test_failed_background_details_keep_the_already_published_reading():
     for callback in pending: callback(0)
     assert seen == ['Backup generator', 'details unavailable']
     assert s.store.load() == credentials
+
+
+@pytest.mark.parametrize('loading', [False, True])
+def test_reopen_refreshes_once_and_discards_pre_pause_results(loading):
+    s, old_generation, credentials = session()
+    started = []
+    ui = SimpleNamespace(session=s, _loading=loading, _resume_refresh_pending=False,
+                         _begin_load=lambda credentials, automatic: started.append((credentials, automatic)))
+    ui._refresh = MethodType(load_main_function('_refresh', {}), ui)
+    pause = load_main_function('on_pause', {})
+    resume = load_main_function('on_resume', {})
+    assert pause(ui) is True
+    assert not s.current(old_generation) and not ui._loading
+    assert s.saved and s.store.load() == credentials
+    # An already queued pre-pause result cannot update the screen.
+    load_main_function('_load_progress', {})(ui, old_generation, {'balance': 999})
+    resume(ui)
+    resume(ui)  # A duplicate OS event does not start a second refresh.
+    assert started == [(credentials, True)]
+
+
+def test_resume_after_signout_does_not_log_the_old_account_back_in():
+    s, _, _ = session()
+    s.sign_out()
+    ui = SimpleNamespace(session=s, _loading=False, _resume_refresh_pending=False,
+                         _begin_load=lambda *args, **kwargs: pytest.fail('Signed-out account reloaded'))
+    ui._refresh = MethodType(load_main_function('_refresh', {}), ui)
+    load_main_function('on_pause', {})(ui)
+    load_main_function('on_resume', {})(ui)
+    assert s.credentials is None and s.store.load() is None
+
+
+def test_initial_resume_event_does_not_duplicate_cold_start_load():
+    s, generation, _ = session()
+    ui = SimpleNamespace(session=s, _loading=True, _resume_refresh_pending=False,
+                         _refresh=lambda: pytest.fail('Cold-start load duplicated'))
+    load_main_function('on_resume', {})(ui)
+    assert ui._loading and s.current(generation)

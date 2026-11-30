@@ -21,8 +21,11 @@ the loader stops starting extra requests after its 45-second budget. Delayed
 results from a previous refresh or signed-out account are ignored.
 
 - Open the app again to load fresh reports without entering credentials again.
-- Returning from the background keeps the current report open. **Refresh**
-  loads the latest server data without asking for credentials.
+- Returning from the home screen or another app automatically refreshes the
+  balance, power mode and consumption without asking for credentials. Earlier
+  requests are discarded so an old response cannot replace the fresh reading.
+  The **Electricity and balance checked** time includes seconds. **Refresh**
+  also loads the latest server data whenever you need it.
 - **Sign out** removes the saved sign-in and opens a blank form for another
   account. A network failure keeps the saved sign-in and offers **Try again**.
 - If the server rejects the credentials, the app asks for the password again

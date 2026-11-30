@@ -148,7 +148,7 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
         mode = elnet._num(elnet._get(home, 'EBDGStatus'))
         result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator (DG)'}.get(mode, 'Not shared')
         result['usage'] = elnet.home_usage(home)
-        result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M %p IST')
+        result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M:%S %p IST')
     except elnet.ELNetError:
         result['messages'].append('The latest electricity reading could not be loaded.')
     # Show the live power mode and balance before optional reports can delay them.
@@ -211,6 +211,7 @@ class Nyla(App):
         Window.clearcolor = BG_PAGE
         self.root = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(8))
         self.data, self._loading = {}, False
+        self._resume_refresh_pending = False
         self._remember_unavailable = False
         try:
             self.session = signin.Session(signin.create_store())
@@ -433,9 +434,20 @@ class Nyla(App):
         self._login_screen()
 
     def on_pause(self):
-        # Keep the report when Android backgrounds the app; a killed process
-        # restores the encrypted sign-in and fetches fresh data on next launch.
+        credentials = self.session.credentials
+        self._resume_refresh_pending = credentials is not None
+        if credentials:
+            # Invalidate pre-pause responses without clearing the saved account.
+            self.session.begin(credentials)
+            self._loading = False
         return True
+
+    def on_resume(self):
+        # Android may also send on_resume at startup, without a preceding pause.
+        if not self._resume_refresh_pending:
+            return
+        self._resume_refresh_pending = False
+        self._refresh()
 
     def _col(self):
         box = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(8))
