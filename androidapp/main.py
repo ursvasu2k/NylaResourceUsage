@@ -111,29 +111,54 @@ class ReportShell(FloatLayout):
         self.content.height = max(0, self.header.y-gap-self.content.y)
 
 
-def fetch(server, username, password, months=MONTHS, today=None, known_since=None):
+def fetch(server, username, password, months=MONTHS, today=None, known_since=None,
+          on_update=None, cancelled=None, time_budget=45):
+    from copy import deepcopy
+    from time import monotonic
+
+    class Cancelled(Exception):
+        pass
+
     today = today or report.community_now().date()
     client = elnet.Client(server, username, password)
-    client.login()
+    deadline = monotonic() + time_budget
+
+    def read(method, *args, **kwargs):
+        if cancelled and cancelled():
+            raise Cancelled('Load cancelled')
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise elnet.ELNetError('Server took too long')
+        client.timeout = min(8, remaining)
+        return method(*args, **kwargs)
+
+    def publish():
+        if on_update:
+            on_update(deepcopy(result))
+
+    read(client.login)
     result = {'today': today, 'flat_id': username, 'balance': None, 'mode': 'Not shared', 'usage': {},
               'rows': [], 'rates': {}, 'power_points': {}, 'power_cost_points': {},
               'resource_points': {}, 'resource_cost_points': {}, 'water_gaps': [],
-              'flat_rate_confirmed': False, 'messages': [], 'deduction_totals': {}}
+              'flat_rate_confirmed': False, 'messages': [], 'deduction_totals': {},
+              'details_loading': True, 'history_loading': months > 0}
     try:
-        home = elnet._get(client.home(), 'Data') or {}
+        home = elnet._get(read(client.home), 'Data') or {}
         result['balance'] = elnet._num(elnet._get(home, 'MeterBal', 'Balance'))
         mode = elnet._num(elnet._get(home, 'EBDGStatus'))
-        result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator'}.get(mode, 'Not shared')
+        result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator (DG)'}.get(mode, 'Not shared')
         result['usage'] = elnet.home_usage(home)
         result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M %p IST')
     except elnet.ELNetError:
         result['messages'].append('The latest electricity reading could not be loaded.')
+    # Show the live power mode and balance before optional reports can delay them.
+    publish()
     try:
-        result['rates'] = elnet.tariff_rates(client.tariff())
+        result['rates'] = elnet.tariff_rates(read(client.tariff))
     except elnet.ELNetError:
         result['messages'].append('Prices could not be loaded. Ask the facilities team for the rate card.')
     try:
-        rules = elnet._get(client.slabs(), 'Data') or {}
+        rules = elnet._get(read(client.slabs), 'Data') or {}
         flag = elnet._get(rules, 'IsSlabAvailable')
         result['flat_rate_confirmed'] = flag in (False, 0, 'false', 'False')
     except elnet.ELNetError:
@@ -142,8 +167,8 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
     for key, kind, cost in [('power_points', 1, False), ('resource_points', 2, False),
                             ('power_cost_points', 1, True), ('resource_cost_points', 2, True)]:
         try:
-            raw = client.resources(period_code=1, start=start.isoformat(), end=today.isoformat(),
-                                   in_cost=cost, resource_type=kind)
+            raw = read(client.resources, period_code=1, start=start.isoformat(), end=today.isoformat(),
+                       in_cost=cost, resource_type=kind)
             points = report.dated_resources(raw)
             result[key] = {('eb' if k == 'grid' else k): v for k, v in points.items()}
         except elnet.ELNetError:
@@ -151,18 +176,20 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
                 result['messages'].append('The server has not shared separate gas and water charges. Estimates are not actual deductions.')
     water = result['resource_points'].get('water', {})
     result['water_gaps'] = report.water_gaps(water, known_since)
+    result['details_loading'] = False
+    publish()
     y, m = elnet.prev_month(today.year, today.month)
     for _ in range(months):
         try:
-            bill = elnet.parse_bill(client.bill(y, m))
+            bill = elnet.parse_bill(read(client.bill, y, m))
             if bill:
                 bill['month'] = bill['month'] or f'{y}-{m:02d}'
                 bill['resource_points'] = {}
                 if report.bill_month_matches(bill['month'], y, m):
                     bill['start'], bill['end'] = report.month_bounds(y, m)
                     try:
-                        history = client.resources(period_code=1, start=bill['start'].isoformat(),
-                                                   end=bill['end'].isoformat(), resource_type=2)
+                        history = read(client.resources, period_code=1, start=bill['start'].isoformat(),
+                                       end=bill['end'].isoformat(), resource_type=2)
                         bill['resource_points'] = report.dated_resources(history)
                     except elnet.ELNetError:
                         pass
@@ -172,6 +199,9 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
             pass
         y, m = elnet.prev_month(y, m)
     result['rows'].reverse()
+    result['history_loading'] = False
+    if monotonic() >= deadline:
+        result['messages'].append('Some details took too long to load. Missing amounts are not zero. Tap Refresh to try again.')
     return result
 
 
@@ -252,8 +282,16 @@ class Nyla(App):
             self._login_screen(credentials, 'Enter a valid server address, flat ID and password.')
             return
         self._loading = True
-        self._loading_screen('Loading your readings and bills...')
+        self._loading_screen('Checking your power mode and balance...')
+        Clock.schedule_once(lambda _dt: self._load_timeout(generation, credentials), 25)
         threading.Thread(target=self._work, args=(credentials, generation, automatic), daemon=True).start()
+
+    def _load_timeout(self, generation, credentials):
+        if self.session.current(generation) and self._loading:
+            # Keep the account, but make any delayed worker result obsolete.
+            self.session.begin(credentials)
+            self._loading = False
+            self._loading_screen('The server is taking too long. Your sign-in is kept. Check your connection and try again.', retry=True)
 
     def _refresh(self, *_):
         if not self._loading and self.session.credentials:
@@ -267,17 +305,51 @@ class Nyla(App):
             return None
 
     def _work(self, credentials, generation, automatic):
+        published = False
+        def update(data):
+            nonlocal published
+            published = True
+            data['account_key'] = report.account_key(credentials.server, credentials.username)
+            Clock.schedule_once(lambda _dt, result=data: self._load_progress(generation, result))
         try:
             server, user = credentials.server, credentials.username
-            data = fetch(server, user, credentials.password, known_since=self._known_since(server, user))
+            data = fetch(server, user, credentials.password, known_since=self._known_since(server, user),
+                         on_update=update, cancelled=lambda: not self.session.current(generation))
             data['account_key'] = report.account_key(server, user)
         except Exception as err:
             # A login timeout is a connection failure, not rejected credentials.
             rejected = isinstance(err, elnet.AuthenticationError)
-            Clock.schedule_once(lambda _dt, auth=rejected: self._load_failed(
-                generation, credentials, auth, automatic))
+            if published:
+                Clock.schedule_once(lambda _dt: self._details_failed(generation))
+            else:
+                Clock.schedule_once(lambda _dt, auth=rejected: self._load_failed(
+                    generation, credentials, auth, automatic))
         else:
-            Clock.schedule_once(lambda _dt, result=data: self._load_complete(generation, result))
+            Clock.schedule_once(lambda _dt, result=data: self._load_progress(generation, result))
+
+    def _load_progress(self, generation, data):
+        if not self.session.current(generation):
+            return
+        if self._loading:
+            self._load_complete(generation, data)
+            return
+        # Preserve the selected page and scroll position as details arrive.
+        for message in self.data.get('messages', []):
+            if message not in data['messages']:
+                data['messages'].append(message)
+        self.data = data
+        self._save_reading_notes(data)
+        page, position = self._page, self.content.scroll_y
+        self._show(page)
+        Clock.schedule_once(lambda _dt: setattr(self.content, 'scroll_y', position)
+                            if self.session.current(generation) and self._page == page else None, 0)
+
+    def _details_failed(self, generation):
+        if not self.session.current(generation):
+            return
+        self.data['details_loading'] = self.data['history_loading'] = False
+        self.data['messages'].append('Some details could not load. Available readings are still shown. Tap Refresh to try again.')
+        self._show(self._page)
 
     def _load_failed(self, generation, credentials, rejected, automatic):
         if not self.session.current(generation):
@@ -311,8 +383,7 @@ class Nyla(App):
             self.pw.text = ''
         self._results(data)
 
-    def _results(self, data):
-        self.data = data
+    def _save_reading_notes(self, data):
         if data['water_gaps']:
             path = Path(self.user_data_dir) / 'reading-notes.json'
             try:
@@ -321,6 +392,10 @@ class Nyla(App):
                 path.write_text(json.dumps(state))
             except (OSError, ValueError):
                 pass
+
+    def _results(self, data):
+        self.data = data
+        self._save_reading_notes(data)
         self.root.clear_widgets()
         header = self._col()
         credentials = self.session.credentials
@@ -368,6 +443,7 @@ class Nyla(App):
         return box
 
     def _show(self, key):
+        self._page = key
         if self.content.effect_y:
             self.content.effect_y.cancel()
             self.content.effect_y.velocity = 0
@@ -399,6 +475,8 @@ class Nyla(App):
         today = self.data['today']
         start = report.period_start(today, self.period)
         box.add_widget(wrap_label(f'{start:%d %b %Y} to {today:%d %b %Y}', color=MUTED))
+        if self.data.get('details_loading'):
+            box.add_widget(wrap_label('Loading prices, gas and water readings...', color=MUTED, font=12))
         if self.data.get('home_checked'):
             box.add_widget(wrap_label('Electricity and balance checked: '+self.data['home_checked'], color=MUTED, font=12))
         self._warning(box, start, today)
@@ -423,6 +501,9 @@ class Nyla(App):
 
     def _resources(self, box):
         box.add_widget(wrap_label('Gas & Water by day', font=18, bold=True))
+        if self.data.get('details_loading'):
+            box.add_widget(wrap_label('Loading gas and water readings. Power is ready under Usage & costs.', color=MUTED))
+            return
         today = self.data['today']
         box.add_widget(wrap_label(f'{today:%B %Y}', color=MUTED))
         box.add_widget(wrap_label('Daily gas and water readings, with estimated costs.', color=MUTED, font=12))
@@ -439,6 +520,8 @@ class Nyla(App):
 
     def _rates(self, box):
         box.add_widget(wrap_label('Prices listed by your community', font=18, bold=True))
+        if self.data.get('details_loading'):
+            box.add_widget(wrap_label('Loading your community prices...', color=MUTED))
         for label, keys in [('Regular electricity (Grid)', ('grid', 'eb', 'mains')),
                             ('Backup electricity (Generator)', ('dg', 'generator', 'diesel')),
                             ('Gas', ('gas',)), ('Water', ('water',))]:
@@ -451,7 +534,8 @@ class Nyla(App):
         rows = self.data['rows']
         box.add_widget(wrap_label('Your past monthly bills', font=18, bold=True))
         if not rows:
-            box.add_widget(wrap_label('No monthly bills could be loaded. Try again later.'))
+            message = 'Loading older bills. You can use the other report tabs while they load.' if self.data.get('history_loading') else 'No monthly bills could be loaded. Tap Refresh to try again.'
+            box.add_widget(wrap_label(message))
             return
         selector = Spinner(text=rows[-1]['month'], values=[r['month'] for r in reversed(rows)], size_hint_y=None, height=dp(46))
         detail = self._col()

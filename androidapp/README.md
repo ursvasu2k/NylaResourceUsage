@@ -12,6 +12,14 @@ at the bottom of **Prices**. The small bottom-right credit reads **Vaasu**.
 
 ## Staying signed in
 
+The power mode and balance appear as soon as the latest reading arrives.
+Prices, gas/water readings and past bills load afterward, without holding up
+the first screen. Older bills show a loading message until they are ready.
+If the first reading stalls, a retry screen appears after 25 seconds and keeps
+the sign-in. Individual requests use at most 8 seconds of socket wait, and
+the loader stops starting extra requests after its 45-second budget. Delayed
+results from a previous refresh or signed-out account are ignored.
+
 - Open the app again to load fresh reports without entering credentials again.
 - Returning from the background keeps the current report open. **Refresh**
   loads the latest server data without asking for credentials.
