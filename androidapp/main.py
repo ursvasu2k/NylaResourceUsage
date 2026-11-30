@@ -44,6 +44,11 @@ def wrap_label(text, color=INK, font=14, bold=False):
     return lbl
 
 
+def credit_label():
+    return Label(text='Vaasu Kolla', color=(0.65, 0.67, 0.70, 1),
+                 font_size=dp(10), size_hint_y=None, height=dp(18), halign='center')
+
+
 class Table(BoxLayout):
     """Rows expand to show every word; values are never cut off or rounded away."""
     def __init__(self, headings, weights=None, **kwargs):
@@ -105,7 +110,7 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
     today = today or report.community_now().date()
     client = elnet.Client(server, username, password)
     client.login()
-    result = {'today': today, 'balance': None, 'mode': 'Not shared', 'usage': {},
+    result = {'today': today, 'flat_id': username, 'balance': None, 'mode': 'Not shared', 'usage': {},
               'rows': [], 'rates': {}, 'power_points': {}, 'power_cost_points': {},
               'resource_points': {}, 'resource_cost_points': {}, 'water_gaps': [],
               'flat_rate_confirmed': False, 'messages': [], 'deduction_totals': {}}
@@ -207,6 +212,7 @@ class Nyla(App):
         self.root.add_widget(self.status)
         self.root.add_widget(wrap_label('We only read your utility records. Your sign-in is kept securely on this phone. Use Sign out to remove it or use a different account.', color=MUTED, font=12))
         self.root.add_widget(Label())
+        self.root.add_widget(credit_label())
 
     def _loading_screen(self, message, retry=False):
         self.root.clear_widgets()
@@ -219,6 +225,7 @@ class Nyla(App):
             self.root.add_widget(self.button('Try again', self._refresh))
         self.root.add_widget(self.button('Sign out / use another account', self._logout))
         self.root.add_widget(Label())
+        self.root.add_widget(credit_label())
 
     def button(self, text, callback):
         button = Button(text=text, size_hint_y=None, height=dp(46), background_normal='',
@@ -311,6 +318,9 @@ class Nyla(App):
                 pass
         self.root.clear_widgets()
         header = self._col()
+        credentials = self.session.credentials
+        flat_id = data.get('flat_id') or (credentials.username if credentials else 'Not shared')
+        header.add_widget(wrap_label('Logged in flat: '+str(flat_id), font=13, bold=True))
         header.add_widget(wrap_label(f"Prepaid balance: {report.money(data['balance'])}\nPower now: {data['mode']}", font=15, bold=True))
         nav = GridLayout(cols=2, size_hint_y=None, height=dp(96), spacing=dp(4))
         for key, label in [('overview', 'Usage & costs'), ('water', 'Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
@@ -318,9 +328,12 @@ class Nyla(App):
         header.add_widget(nav)
         self.content = ScrollView(do_scroll_x=False, effect_cls=ScrollEffect,
                                   always_overscroll=False, bar_width=dp(2))
-        footer = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
-        footer.add_widget(self.button('Refresh', self._refresh))
-        footer.add_widget(self.button('Sign out', self._logout))
+        footer = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(66), spacing=dp(2))
+        actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
+        actions.add_widget(self.button('Refresh', self._refresh))
+        actions.add_widget(self.button('Sign out', self._logout))
+        footer.add_widget(actions)
+        footer.add_widget(credit_label())
         # The login root remains stable; this child owns the fixed report panes.
         self.shell = ReportShell(header, self.content, footer)
         self.root.add_widget(self.shell)

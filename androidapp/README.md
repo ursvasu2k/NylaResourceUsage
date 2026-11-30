@@ -41,6 +41,10 @@ explains that it could not remember the account.
   gap prevent a full estimate. The figures keep their paise.
 - **Prices:** shows the community's listed prices in one place.
 
+The report header shows **Logged in flat** so residents can confirm whose
+account they are viewing. A small, light-gray **Vaasu Kolla** label appears
+at the bottom of the app.
+
 Regular electricity means grid power (EB). Backup electricity means generator
 power (DG); this is not physically DC electricity. One electricity unit is
 1 kWh. Gas/water readings are meter counts, not a confirmed number of litres
