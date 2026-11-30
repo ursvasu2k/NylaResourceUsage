@@ -42,8 +42,8 @@ explains that it could not remember the account.
 - **Prices:** shows the community's listed prices in one place.
 
 The report header shows **Logged in flat** so residents can confirm whose
-account they are viewing. A small, light-gray **Vaasu Kolla** label appears
-at the bottom of the app.
+account they are viewing. A tiny, light-gray **Vk** label appears
+in the bottom-right corner of the app.
 
 Regular electricity means grid power (EB). Backup electricity means generator
 power (DG); this is not physically DC electricity. One electricity unit is

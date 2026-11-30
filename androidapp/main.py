@@ -45,8 +45,11 @@ def wrap_label(text, color=INK, font=14, bold=False):
 
 
 def credit_label():
-    return Label(text='Vaasu Kolla', color=(0.65, 0.67, 0.70, 1),
-                 font_size=dp(10), size_hint_y=None, height=dp(18), halign='center')
+    label = Label(text='Vk', color=(0.65, 0.67, 0.70, 1),
+                  font_size=dp(8), size_hint_y=None, height=dp(18),
+                  halign='right', valign='bottom')
+    label.bind(size=lambda widget, size: setattr(widget, 'text_size', size))
+    return label
 
 
 class Table(BoxLayout):
