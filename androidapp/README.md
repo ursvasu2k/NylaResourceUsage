@@ -4,10 +4,11 @@ A read-only app for residents to understand their electricity, gas and water use
 Everyone signs in with their own flat ID and password. After a successful
 sign-in, the Android app remembers that account securely on that phone.
 
-The app uses the supplied gas, water and power icon in `assets/icon.png`.
+The app uses the supplied full-size gas, water and power icon with its existing
+rounded gold border in `assets/icon.png`.
 Its author, publisher and developer are **Vaasu Kolla**. These details are
 embedded in the APK's application metadata and shown under **About this app**
-at the bottom of **Prices**. The small bottom-right credit remains **Vk**.
+at the bottom of **Prices**. The small bottom-right credit reads **Vaasu**.
 
 ## Staying signed in
 
@@ -51,7 +52,7 @@ explains that it could not remember the account.
 - **Prices:** shows the community's listed prices in one place.
 
 The report header shows **Logged in flat** so residents can confirm whose
-account they are viewing. A tiny, light-gray **Vk** label appears
+account they are viewing. A tiny, light-gray **Vaasu** label appears
 in the bottom-right corner of the app.
 
 Regular electricity means grid power (EB). Backup electricity means generator

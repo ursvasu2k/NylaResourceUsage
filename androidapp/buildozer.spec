@@ -7,7 +7,7 @@ source.dir = .
 source.include_exts = py,png
 icon.filename = %(source.dir)s/assets/icon.png
 version = 0.4.1
-android.numeric_version = 10250
+android.numeric_version = 10251
 # App-owned developer details embedded in AndroidManifest.xml.
 android.meta_data = author=Vaasu Kolla,publisher=Vaasu Kolla,developer=Vaasu Kolla
 # The toolchain is pinned in the GitHub workflow (buildozer 1.5.0 +
