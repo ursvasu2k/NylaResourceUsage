@@ -326,7 +326,7 @@ class Nyla(App):
         header.add_widget(wrap_label('Logged in flat: '+str(flat_id), font=13, bold=True))
         header.add_widget(wrap_label(f"Prepaid balance: {report.money(data['balance'])}\nPower now: {data['mode']}", font=15, bold=True))
         nav = GridLayout(cols=2, size_hint_y=None, height=dp(96), spacing=dp(4))
-        for key, label in [('overview', 'Usage & costs'), ('water', 'Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
+        for key, label in [('overview', 'Usage & costs'), ('resources', 'Gas & Water by day'), ('bills', 'Past bills'), ('rates', 'Prices')]:
             nav.add_widget(self.button(label, lambda _w, k=key: self._show(k)))
         header.add_widget(nav)
         self.content = ScrollView(do_scroll_x=False, effect_cls=ScrollEffect,
@@ -371,7 +371,7 @@ class Nyla(App):
             self.content.effect_y.velocity = 0
         self.content.clear_widgets()
         box = self._col()
-        {'overview': self._overview, 'water': self._water, 'bills': self._bills, 'rates': self._rates}[key](box)
+        {'overview': self._overview, 'resources': self._resources, 'bills': self._bills, 'rates': self._rates}[key](box)
         self.content.add_widget(box)
         self.content.scroll_y = 1
         Clock.schedule_once(lambda _dt: setattr(self.content, 'scroll_y', 1), 0)
@@ -419,15 +419,20 @@ class Nyla(App):
         self.period = key
         self._show('overview')
 
-    def _water(self, box):
-        box.add_widget(wrap_label('Water readings, day by day', font=18, bold=True))
+    def _resources(self, box):
+        box.add_widget(wrap_label('Gas & Water by day', font=18, bold=True))
         today = self.data['today']
+        box.add_widget(wrap_label(f'{today:%B %Y}', color=MUTED))
+        box.add_widget(wrap_label('Others on your bill may include gas, water and other fees.', color=MUTED, font=12))
         self._warning(box, today.replace(day=1), today)
-        box.add_widget(wrap_label('These are the counts sent by the meter system, not litres. During the highlighted gap, actual water use is unknown.', color=MUTED, font=12))
-        table = Table(['Date', 'Server count', 'What it means'], weights=[0.23, 0.22, 0.55])
-        for day, reading, meaning, gap, last in report.water_history(self.data):
-            table.add_row([day.strftime('%d %b'), 'No reading' if reading is None else f'{reading:,.0f}', meaning], bg=HILITE if gap else GOOD if last else None)
+        prices = [name.title()+' price: '+elnet.rate_line(self.data['rates'], (name,)) for name in ('gas', 'water')]
+        box.add_widget(wrap_label('\n'.join(prices), color=MUTED, font=12))
+        box.add_widget(wrap_label('Counts are not litres. Estimated costs use the current prices; they are not confirmed deductions.', color=MUTED, font=12))
+        table = Table(['Date', 'Gas', 'Water'], weights=[0.18, 0.41, 0.41])
+        for day, gas, water, gap, last in report.gas_water_history(self.data):
+            table.add_row([day.strftime('%d %b'), gas, water], bg=HILITE if gap else GOOD if last else None)
         box.add_widget(table)
+        box.add_widget(wrap_label('Estimates assume one meter count per price-list pulse; ask the manager to confirm this. Charged means the separate daily amount shared by the server. Yellow marks a possible water reporting gap; green marks the last nonzero water reading before it.', color=MUTED, font=12))
 
     def _rates(self, box):
         box.add_widget(wrap_label('Prices listed by your community', font=18, bold=True))

@@ -31,8 +31,12 @@ explains that it could not remember the account.
 - **Usage & costs:** choose Today, This week or This month. Each utility shows
   how much was used, the listed price, the expected cost, the amount charged,
   and any difference that needs explaining.
-- **Water by day:** shows the server's daily counts. The last nonzero reading
-  before a possible gap is green; suspected missing readings are yellow.
+- **Gas & Water by day:** shows both utilities side by side for every day of
+  the current month, with meter counts, estimated costs and separate daily
+  charges when shared by the server. Missing charges stay **Not shared**.
+  These readings help explain **Others** without assuming it contains only
+  gas and water. The last nonzero water reading before a possible gap is
+  green; suspected missing water readings are yellow and have no cost estimate.
 - **Past bills:** separates regular electricity, generator electricity and
   other charges. Under **Others — estimated gas and water**, the app loads that
   bill month's daily readings, multiplies by the current listed prices and

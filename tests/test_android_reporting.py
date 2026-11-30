@@ -183,6 +183,34 @@ def test_history_preserves_last_reading_and_raw_zeros_as_evidence():
     assert rows[7][1] == 0 and rows[7][3] and 'unknown' in rows[7][2]
 
 
+def test_combined_daily_history_keeps_gas_estimate_during_water_gap():
+    rows = r.gas_water_history(data())
+    assert len(rows) == 29
+    day, gas, water, gap, last = rows[6]
+    assert day == date(2026, 11, 7) and last and not gap
+    assert 'Used: 2 counts' in gas and 'Estimated cost: Rs 3.58' in gas
+    assert 'Used: 100 counts' in water and 'Estimated cost: Rs 1.40' in water
+    assert 'Last nonzero reading' in water
+    day, gas, water, gap, last = rows[7]
+    assert day == date(2026, 11, 8) and gap and not last
+    assert 'Estimated cost: Rs 3.58' in gas and 'Charged: Not shared' in gas
+    assert 'Used: Unknown' in water and 'Server count: 0' in water
+    assert 'Estimated cost: Cannot calculate' in water and 'Rs 0.00' not in water
+
+
+def test_combined_daily_history_keeps_missing_readings_prices_and_charges_distinct():
+    d = data()
+    first = date(2026, 11, 1)
+    d['resource_points']['gas'].pop(first)
+    d['resource_cost_points'] = {'gas': {first: 5}, 'water': {first: 0}}
+    gas, water = r.gas_water_history(d)[0][1:3]
+    assert 'Used: Unknown' in gas and 'No reading received' in gas
+    assert 'Estimated cost: Cannot calculate' in gas and 'Charged: Rs 5.00' in gas
+    assert 'Estimated cost: Rs 1.40' in water and 'Charged: Rs 0.00' in water
+    d['rates']['gas'] = (1.792, 'm3')
+    assert 'Estimated cost: Cannot calculate' in r.gas_water_history(d)[1][1]
+
+
 def test_known_issue_persists_into_next_month_but_not_other_account():
     points = {date(2026, 12, 1): 0, date(2026, 12, 2): 0}
     assert r.water_gaps(points, date(2026, 11, 8)) == [(date(2026, 11, 8), None)]

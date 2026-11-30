@@ -258,3 +258,29 @@ def water_history(data):
             status = 'Last nonzero reading before the gap'
         rows.append((day, n, status, bool(gap), day in last_before))
     return rows
+
+
+def gas_water_history(data):
+    """Pair daily readings without treating estimates as confirmed deductions."""
+    rows = []
+    for day, water, meaning, gap, last in water_history(data):
+        estimates = resource_estimates(data['resource_points'], data['rates'], day, day, data['water_gaps'])
+        cells = []
+        for name in ('gas', 'water'):
+            count = water if name == 'water' else data['resource_points'].get(name, {}).get(day)
+            missing_water = name == 'water' and gap
+            used = 'Unknown' if count is None or missing_water else f'{count:,.0f} counts'
+            expected = estimates[name][0]
+            charged = data.get('resource_cost_points', {}).get(name, {}).get(day)
+            lines = ['Used: '+used,
+                     'Estimated cost: '+('Cannot calculate' if expected is None else money(expected)),
+                     'Charged: '+('Not shared' if charged is None else money(charged))]
+            if missing_water:
+                lines.extend(['Server count: '+('No reading' if count is None else f'{count:,.0f}'), meaning])
+            elif name == 'water' and last:
+                lines.append(meaning)
+            elif count is None:
+                lines.append('No reading received')
+            cells.append('\n'.join(lines))
+        rows.append((day, *cells, gap, last))
+    return rows
