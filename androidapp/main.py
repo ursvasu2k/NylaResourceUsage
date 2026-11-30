@@ -142,15 +142,17 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
               'resource_points': {}, 'resource_cost_points': {}, 'water_gaps': [],
               'flat_rate_confirmed': False, 'messages': [], 'deduction_totals': {},
               'details_loading': True, 'history_loading': months > 0}
-    try:
-        home = elnet._get(read(client.home), 'Data') or {}
-        result['balance'] = elnet._num(elnet._get(home, 'MeterBal', 'Balance'))
-        mode = elnet._num(elnet._get(home, 'EBDGStatus'))
-        result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator (DG)'}.get(mode, 'Not shared')
-        result['usage'] = elnet.home_usage(home)
-        result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M:%S %p IST')
-    except elnet.ELNetError:
-        result['messages'].append('The latest electricity reading could not be loaded.')
+    home = elnet._get(read(client.home), 'Data')
+    if not isinstance(home, dict) or not home:
+        raise elnet.ELNetError('The latest electricity reading was not supplied')
+    result['balance'] = elnet._num(elnet._get(home, 'MeterBal', 'Balance'))
+    mode = elnet._num(elnet._get(home, 'EBDGStatus'))
+    result['mode'] = {0: 'Regular electricity (Grid)', 1: 'Backup generator (DG)'}.get(mode, 'Not shared')
+    result['usage'] = elnet.home_usage(home)
+    if result['balance'] is None or not any(result['usage'].get(key) is not None
+                                           for key in ('day_eb', 'day_dg', 'month_eb', 'month_dg')):
+        raise elnet.ELNetError('The latest balance or consumption was not supplied')
+    result['home_checked'] = report.community_now().strftime('%d %b %Y, %I:%M:%S %p IST')
     # Show the live power mode and balance before optional reports can delay them.
     publish()
     try:
@@ -212,6 +214,10 @@ class Nyla(App):
         self.root = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(8))
         self.data, self._loading = {}, False
         self._resume_refresh_pending = False
+        self._paused = False
+        self._retry_event = None
+        self._retry_attempt = 0
+        self._request_slots = threading.BoundedSemaphore(2)
         self._remember_unavailable = False
         try:
             self.session = signin.Session(signin.create_store())
@@ -258,7 +264,7 @@ class Nyla(App):
             self.root.add_widget(wrap_label('Flat / user ID: '+credentials.username, bold=True))
         self.root.add_widget(wrap_label(message, color=BROWN))
         if retry:
-            self.root.add_widget(self.button('Try again', self._refresh))
+            self.root.add_widget(self.button('Retry now', self._refresh))
         self.root.add_widget(self.button('Sign out / use another account', self._logout))
         self.root.add_widget(Label())
         self.root.add_widget(credit_label())
@@ -276,23 +282,46 @@ class Nyla(App):
             return
         self._begin_load(signin.Credentials(server, user, password), automatic=False)
 
-    def _begin_load(self, credentials, automatic=False):
+    def _begin_load(self, credentials, automatic=False, retry_attempt=0):
+        self._cancel_retry()
         try:
             generation = self.session.begin(credentials)
         except ValueError:
             self._login_screen(credentials, 'Enter a valid server address, flat ID and password.')
             return
         self._loading = True
+        self._retry_attempt = retry_attempt
         self._loading_screen('Checking your power mode and balance...')
         Clock.schedule_once(lambda _dt: self._load_timeout(generation, credentials), 25)
         threading.Thread(target=self._work, args=(credentials, generation, automatic), daemon=True).start()
 
     def _load_timeout(self, generation, credentials):
         if self.session.current(generation) and self._loading:
-            # Keep the account, but make any delayed worker result obsolete.
-            self.session.begin(credentials)
-            self._loading = False
-            self._loading_screen('The server is taking too long. Your sign-in is kept. Check your connection and try again.', retry=True)
+            self._schedule_retry(generation, credentials)
+
+    def _cancel_retry(self):
+        event = getattr(self, '_retry_event', None)
+        if event is not None:
+            event.cancel()
+        self._retry_event = None
+
+    def _schedule_retry(self, generation, credentials):
+        if not self.session.current(generation) or self._paused:
+            return
+        self._cancel_retry()
+        waiting_generation = self.session.begin(credentials)
+        attempt = self._retry_attempt + 1
+        delay = min(30, 2 ** min(attempt - 1, 5))
+        wait_unit = 'second' if delay == 1 else 'seconds'
+        self._loading = False
+        self._loading_screen(
+            f'Could not get the latest reading yet. Retrying automatically in {delay} '
+            f'{wait_unit} while Nyla is open. Your sign-in details are kept.', retry=True)
+        def retry(_dt):
+            if self.session.current(waiting_generation) and not self._paused:
+                self._retry_event = None
+                self._begin_load(credentials, automatic=True, retry_attempt=attempt)
+        self._retry_event = Clock.schedule_once(retry, delay)
 
     def _refresh(self, *_):
         if not self._loading and self.session.credentials:
@@ -306,6 +335,9 @@ class Nyla(App):
             return None
 
     def _work(self, credentials, generation, automatic):
+        if not self._request_slots.acquire(blocking=False):
+            Clock.schedule_once(lambda _dt: self._schedule_retry(generation, credentials))
+            return
         published = False
         def update(data):
             nonlocal published
@@ -320,13 +352,16 @@ class Nyla(App):
         except Exception as err:
             # A login timeout is a connection failure, not rejected credentials.
             rejected = isinstance(err, elnet.AuthenticationError)
+            retryable = isinstance(err, elnet.ELNetError)
             if published:
                 Clock.schedule_once(lambda _dt: self._details_failed(generation))
             else:
-                Clock.schedule_once(lambda _dt, auth=rejected: self._load_failed(
-                    generation, credentials, auth, automatic))
+                Clock.schedule_once(lambda _dt, auth=rejected, again=retryable: self._load_failed(
+                    generation, credentials, auth, automatic, retryable=again))
         else:
             Clock.schedule_once(lambda _dt, result=data: self._load_progress(generation, result))
+        finally:
+            self._request_slots.release()
 
     def _load_progress(self, generation, data):
         if not self.session.current(generation):
@@ -352,11 +387,12 @@ class Nyla(App):
         self.data['messages'].append('Some details could not load. Available readings are still shown. Tap Refresh to try again.')
         self._show(self._page)
 
-    def _load_failed(self, generation, credentials, rejected, automatic):
+    def _load_failed(self, generation, credentials, rejected, automatic, retryable=True):
         if not self.session.current(generation):
             return
         self._loading = False
         if rejected:
+            self._cancel_retry()
             self.data = {}
             try:
                 self.session.sign_out()
@@ -364,16 +400,17 @@ class Nyla(App):
             except signin.StorageError:
                 message = 'Sign-in was rejected. The old saved sign-in could not be removed; try Sign out again.'
             self._login_screen(signin.Credentials(credentials.server, credentials.username, ''), message)
-        elif automatic:
-            kept = 'Your sign-in is still saved.' if self.session.saved else 'Your entered details are still here.'
-            self._loading_screen('Could not connect to your community server. '+kept, retry=True)
+        elif retryable:
+            self._schedule_retry(generation, credentials)
         else:
-            self._login_screen(credentials, 'Could not connect. Check your connection and try again.')
+            self._loading_screen('The report could not be opened. Your sign-in details are kept. Please reopen Nyla or use Retry now.', retry=True)
 
     def _load_complete(self, generation, data):
         if not self.session.current(generation):
             return
         self._loading = False
+        self._retry_attempt = 0
+        self._cancel_retry()
         try:
             if self._remember_unavailable:
                 raise signin.StorageError('Secure storage unavailable')
@@ -422,6 +459,7 @@ class Nyla(App):
         self._show('overview')
 
     def _logout(self, *_):
+        self._cancel_retry()
         try:
             self.session.sign_out()
         except signin.StorageError:
@@ -434,6 +472,8 @@ class Nyla(App):
         self._login_screen()
 
     def on_pause(self):
+        self._paused = True
+        self._cancel_retry()
         credentials = self.session.credentials
         self._resume_refresh_pending = credentials is not None
         if credentials:
@@ -443,6 +483,7 @@ class Nyla(App):
         return True
 
     def on_resume(self):
+        self._paused = False
         # Android may also send on_resume at startup, without a preceding pause.
         if not self._resume_refresh_pending:
             return

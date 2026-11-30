@@ -15,8 +15,15 @@ at the bottom of **Prices**. The small bottom-right credit reads **Vaasu**.
 The power mode and balance appear as soon as the latest reading arrives.
 Prices, gas/water readings and past bills load afterward, without holding up
 the first screen. Older bills show a loading message until they are ready.
-If the first reading stalls, a retry screen appears after 25 seconds and keeps
-the sign-in. Individual requests use at most 8 seconds of socket wait, and
+If the first reading stalls, a 25-second watchdog starts an automatic retry and
+keeps the sign-in. Connection failures retry after 1, 2, 4, 8 and 16 seconds,
+then every 30 seconds while Nyla stays open. **Retry now** is optional; no
+button press is required to recover when the server becomes reachable.
+Retries stop in the background or after Sign out, and resume with a fresh
+check when the app is reopened. Rejected credentials ask for sign-in instead
+of retrying the same password. At most two requests can run at once, including
+an earlier request still unwinding after a timeout.
+Individual requests use at most 8 seconds of socket wait, and
 the loader stops starting extra requests after its 45-second budget. Delayed
 results from a previous refresh or signed-out account are ignored.
 
@@ -27,7 +34,7 @@ results from a previous refresh or signed-out account are ignored.
   The **Electricity and balance checked** time includes seconds. **Refresh**
   also loads the latest server data whenever you need it.
 - **Sign out** removes the saved sign-in and opens a blank form for another
-  account. A network failure keeps the saved sign-in and offers **Try again**.
+  account. A network failure keeps the saved sign-in and retries automatically.
 - If the server rejects the credentials, the app asks for the password again
   and keeps the server address and flat ID filled in.
 

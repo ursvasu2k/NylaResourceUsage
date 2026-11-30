@@ -1,12 +1,13 @@
 """A slow history request must not hide the latest Grid/DG reading."""
 from datetime import date, timedelta
-from types import SimpleNamespace
-from types import MethodType
+from types import MethodType, SimpleNamespace
+import threading
 import time
 
 import pytest
 
 from test_android_reporting import HOME, RATES, TODAY, load_main_function
+from android_loading_support import ManualClock, bind_retry
 import elnet
 import reporting
 import signin
@@ -116,6 +117,7 @@ def test_first_screen_timeout_keeps_saved_signin_and_invalidates_late_result():
     shown = []
     ui = SimpleNamespace(session=s, _loading=True,
                          _loading_screen=lambda message, retry: shown.append((message, retry)))
+    bind_retry(ui, ManualClock())
     load_main_function('_load_timeout', {})(ui, generation, credentials)
     assert not ui._loading and not s.current(generation)
     assert s.saved and s.store.load() == credentials and shown[0][1]
@@ -154,7 +156,7 @@ def test_failed_background_details_keep_the_already_published_reading():
     def fetch(*args, on_update, **kwargs):
         on_update({'mode': 'Backup generator'})
         raise RuntimeError('Bad optional report')
-    ui = SimpleNamespace(session=s, _known_since=lambda *args: None,
+    ui = SimpleNamespace(session=s, _request_slots=threading.BoundedSemaphore(2), _known_since=lambda *args: None,
                          _load_progress=lambda g, data: seen.append(data['mode']),
                          _details_failed=lambda g: seen.append('details unavailable'))
     work = load_main_function('_work', {'Clock': clock, 'fetch': fetch, 'report': reporting,
@@ -170,6 +172,7 @@ def test_reopen_refreshes_once_and_discards_pre_pause_results(loading):
     s, old_generation, credentials = session()
     started = []
     ui = SimpleNamespace(session=s, _loading=loading, _resume_refresh_pending=False,
+                         _cancel_retry=lambda: None,
                          _begin_load=lambda credentials, automatic: started.append((credentials, automatic)))
     ui._refresh = MethodType(load_main_function('_refresh', {}), ui)
     pause = load_main_function('on_pause', {})
@@ -188,6 +191,7 @@ def test_resume_after_signout_does_not_log_the_old_account_back_in():
     s, _, _ = session()
     s.sign_out()
     ui = SimpleNamespace(session=s, _loading=False, _resume_refresh_pending=False,
+                         _cancel_retry=lambda: None,
                          _begin_load=lambda *args, **kwargs: pytest.fail('Signed-out account reloaded'))
     ui._refresh = MethodType(load_main_function('_refresh', {}), ui)
     load_main_function('on_pause', {})(ui)

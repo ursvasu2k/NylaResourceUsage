@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'androidapp'))
 import elnet
 import signin
 from test_android_reporting import load_main_function
+from android_loading_support import ManualClock, bind_retry
 
 CREDENTIALS = signin.Credentials('http://example.test', 'TEST-FLAT', 'test-only-π-password')
 
@@ -132,7 +133,7 @@ def test_save_failure_does_not_claim_signin_was_saved():
     assert not session.saved
 
 
-def test_offline_restore_keeps_saved_account_and_offers_retry():
+def test_offline_restore_keeps_saved_account_and_schedules_retry():
     session = signin.Session(signin.MemoryStore())
     request = session.begin(CREDENTIALS)
     session.remember(request)
@@ -141,9 +142,12 @@ def test_offline_restore_keeps_saved_account_and_offers_retry():
     class UI:
         def _loading_screen(self, message, retry=False): shown.append((message, retry))
     ui = UI();ui.session = session
+    clock = ManualClock()
+    bind_retry(ui, clock)
     method(ui, request, CREDENTIALS, False, True)
     assert session.credentials == CREDENTIALS and session.saved
-    assert shown[0][1] and 'still saved' in shown[0][0]
+    assert shown[0][1] and 'Retrying automatically' in shown[0][0]
+    assert len(clock.events) == 1 and clock.events[0].delay == 1
 
 
 def test_rejected_password_is_cleared_but_username_is_prefilled():
@@ -153,6 +157,7 @@ def test_rejected_password_is_cleared_but_username_is_prefilled():
     shown = []
     method = load_main_function('_load_failed', {'signin': signin})
     class UI:
+        def _cancel_retry(self): pass
         def _login_screen(self, credentials, message): shown.append((credentials, message))
     ui = UI();ui.session = session
     method(ui, request, CREDENTIALS, True, True)

@@ -11,7 +11,7 @@ import elnet
 import reporting as r
 
 TODAY = date(2026, 11, 29)
-HOME = {'kWhRecToday': 2, 'kWhDelToday': 0, 'kWhRecMonth': 100, 'kWhDelMonth': 1,
+HOME = {'MeterBal': 100, 'kWhRecToday': 2, 'kWhDelToday': 0, 'kWhRecMonth': 100, 'kWhDelMonth': 1,
         'CurrentDay_EB': 17, 'CurrentDay_DG': 0, 'CurrentMonth_EB': 850, 'CurrentMonth_DG': 40,
         'CurrentDay_Solar': 0, 'CurrentMonth_Solar': 0, 'FixedChargesToday': 0, 'FixedChargesMonth': 0}
 RATES = {'grid': (8.5, '1 Unit'), 'dg': (40, '1 Unit'), 'gas': (1.792, 'Pulse'), 'water': (0.014, 'Pulse')}
@@ -255,6 +255,7 @@ def test_monthly_bill_missing_cost_stays_unknown():
                                           (elnet.ELNetError('login: connection timed out'), False)])
 def test_deferred_login_failure_recovers_after_exception_scope_has_ended(error, rejected):
     import signin
+    import threading
     callbacks, results = [], []
     class Clock:
         @staticmethod
@@ -262,12 +263,13 @@ def test_deferred_login_failure_recovers_after_exception_scope_has_ended(error, 
     def failing_fetch(*args, **kwargs): raise error
     method = load_main_function('_work', {'fetch': failing_fetch, 'report': r, 'Clock': Clock, 'elnet': elnet})
     class UI:
+        _request_slots = threading.BoundedSemaphore(2)
         def _known_since(self, *args): return None
-        def _load_failed(self, *args): results.append(args)
+        def _load_failed(self, *args, **kwargs): results.append((args, kwargs))
     credentials = signin.Credentials('http://example.test', 'dummy', 'dummy-password')
     method(UI(), credentials, 7, True)
     callbacks[0](0)
-    assert results == [(7, credentials, rejected, True)]
+    assert results == [((7, credentials, rejected, True), {'retryable': True})]
 
 
 def test_fetch_requests_dated_history_and_handles_unavailable_costs():
