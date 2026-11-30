@@ -24,6 +24,8 @@ import reporting as report
 import signin
 
 DEFAULT_SERVER = "http://43.225.25.220:8091"
+DEVELOPER_NAME = 'Vaasu Kolla'
+__author__ = DEVELOPER_NAME
 MONTHS = 12
 BG_PAGE = (0.96, 0.97, 0.98, 1)
 INK = (0.10, 0.15, 0.20, 1)
@@ -441,6 +443,8 @@ class Nyla(App):
                             ('Gas', ('gas',)), ('Water', ('water',))]:
             self._card(box, label, [('Listed price', elnet.rate_line(self.data['rates'], keys))])
         box.add_widget(wrap_label('One electricity unit means 1 kWh. A gas/water pulse is one meter count; it does not by itself tell us litres or cubic metres. Ask the facilities team for the conversion, approved rate card, taxes and fixed charges.', color=MUTED, font=12))
+        self._card(box, 'About this app', [('Author', DEVELOPER_NAME),
+                   ('Publisher', DEVELOPER_NAME), ('Developer', DEVELOPER_NAME)])
 
     def _bills(self, box):
         rows = self.data['rows']

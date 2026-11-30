@@ -5,6 +5,9 @@ Everyone signs in with their own flat ID and password. After a successful
 sign-in, the Android app remembers that account securely on that phone.
 
 The app uses the supplied gas, water and power icon in `assets/icon.png`.
+Its author, publisher and developer are **Vaasu Kolla**. These details are
+embedded in the APK's application metadata and shown under **About this app**
+at the bottom of **Prices**. The small bottom-right credit remains **Vk**.
 
 ## Staying signed in
 
