@@ -4,6 +4,8 @@ A read-only app for residents to understand their electricity, gas and water use
 Everyone signs in with their own flat ID and password. After a successful
 sign-in, the Android app remembers that account securely on that phone.
 
+The app uses the supplied gas, water and power icon in `assets/icon.png`.
+
 ## Staying signed in
 
 - Open the app again to load fresh reports without entering credentials again.
