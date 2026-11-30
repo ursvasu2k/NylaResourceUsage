@@ -409,13 +409,13 @@ class Nyla(App):
             self._card(box, name, values)
         for name, values in report.resource_rows(self.data, self.period):
             self._card(box, name, values, warning=name == 'Water' and bool(report.gap_for(self.data['water_gaps'], start, today)))
-        self._card(box, 'Others — estimated gas and water', report.others_rows(
+        self._card(box, 'Gas & Water (estimated)', report.others_rows(
             self.data['resource_points'], self.data['rates'], start, today,
             self.data['water_gaps'], remainder, amount_label='Remaining deduction (not itemized)'))
-        box.add_widget(wrap_label('These gas/water amounts are estimates, not separate confirmed deductions. If a remaining deduction is available, compare it here; do not assume all of it is gas and water. Ask for the charge breakdown and any fees.', color=MUTED, font=12))
         box.add_widget(wrap_label('Expected cost means usage × the listed price. Electricity units and charges come from the same server response for Today/This month. The server rounds those units, so small paise differences can occur. Weekly amounts need separate cost history. A difference does not prove overcharging. Gas/water estimates assume one meter count per price-list pulse. Confirm this with the facilities team. Water estimates are not shown for a possible reporting gap.', color=MUTED, font=12))
         for message in self.data['messages']:
             box.add_widget(wrap_label(message, color=MUTED, font=12))
+        box.add_widget(wrap_label(report.GAS_WATER_NOTE, color=MUTED, font=12))
 
     def _period(self, key):
         self.period = key
@@ -425,7 +425,7 @@ class Nyla(App):
         box.add_widget(wrap_label('Gas & Water by day', font=18, bold=True))
         today = self.data['today']
         box.add_widget(wrap_label(f'{today:%B %Y}', color=MUTED))
-        box.add_widget(wrap_label('Others on your bill may include gas, water and other fees.', color=MUTED, font=12))
+        box.add_widget(wrap_label('Daily gas and water readings, with estimated costs.', color=MUTED, font=12))
         self._warning(box, today.replace(day=1), today)
         prices = [name.title()+' price: '+elnet.rate_line(self.data['rates'], (name,)) for name in ('gas', 'water')]
         box.add_widget(wrap_label('\n'.join(prices), color=MUTED, font=12))
@@ -435,6 +435,7 @@ class Nyla(App):
             table.add_row([day.strftime('%d %b'), gas, water], bg=HILITE if gap else GOOD if last else None)
         box.add_widget(table)
         box.add_widget(wrap_label('Estimates assume one meter count per price-list pulse; ask the manager to confirm this. Charged means the separate daily amount shared by the server. Yellow marks a possible water reporting gap; green marks the last nonzero water reading before it.', color=MUTED, font=12))
+        box.add_widget(wrap_label(report.GAS_WATER_NOTE, color=MUTED, font=12))
 
     def _rates(self, box):
         box.add_widget(wrap_label('Prices listed by your community', font=18, bold=True))
@@ -465,23 +466,25 @@ class Nyla(App):
                     ('Expected at listed price', report.money(expected)), ('Amount charged', report.money(bill[code])),
                     ('Difference', report.comparison(bill[code], expected))])
             if bill.get('start') and bill.get('end'):
-                self._card(detail, 'Others — estimated gas and water', report.others_rows(
+                self._card(detail, 'Gas & Water (estimated)', report.others_rows(
                     bill.get('resource_points', {}), self.data['rates'], bill['start'], bill['end'],
                     bill.get('water_gaps', []), bill['others']), warning=bool(bill['others']))
             else:
-                self._card(detail, 'Other charges', [('Amount charged', report.money(bill['others'])),
+                self._card(detail, 'Gas & Water (estimated)', [('Combined amount on bill', report.money(bill['others'])),
                     ('Gas and water estimate', 'Monthly readings could not be loaded')])
-            detail.add_widget(wrap_label('A close match suggests Others may be gas and water. It does not confirm the split. Estimates assume one reported count per price-list pulse. Ask the community manager for separate gas/water deductions and any extra fees.', color=MUTED, font=12))
+            detail.add_widget(wrap_label('A close match between the combined bill amount and our estimate may help explain the charge. It does not confirm the gas and water split. Estimates assume one reported count per price-list pulse; ask the manager to confirm this.', color=MUTED, font=12))
             detail.add_widget(wrap_label('The expected amounts use the current listed prices. Confirm the prices for that bill month before deciding there is an extra charge. Other charges and calculated differences are separate; do not add them together.', color=MUTED, font=12))
         selector.bind(text=fill)
         box.add_widget(selector);box.add_widget(detail);fill(selector, selector.text)
         box.add_widget(wrap_label('Bill history — amounts in rupees', bold=True))
-        table = Table(['Month', 'Power', 'Other charges', 'Total'])
+        table = Table(['Month', 'Power', 'Gas & Water / other charges', 'Total'])
         for bill in rows:
             power = bill['eb']+bill['dg'] if bill['eb'] is not None and bill['dg'] is not None else None
             fmt = lambda n: 'Not shared' if n is None else f'{n:,.2f}'
             table.add_row([bill['month'], fmt(power), fmt(bill['others']), fmt(bill['total'])])
         box.add_widget(table)
+        box.add_widget(wrap_label('Gas & Water / other charges shows the combined amount from the bill. The gas and water estimates above are separate calculations; do not add them to the bill total.', color=MUTED, font=12))
+        box.add_widget(wrap_label(report.GAS_WATER_NOTE, color=MUTED, font=12))
 
 
 if __name__ == '__main__':

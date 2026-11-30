@@ -18,6 +18,14 @@ from .config import ReportingIssue
 
 UTILITIES = ("Gas", "Water", "Grid power (AC / EB)", "Generator power (DG)", "Others")
 POWER = {"EB": UTILITIES[2], "DG": UTILITIES[3], "Solar": "Solar power"}
+GAS_WATER_LABEL = "Gas & Water / other charges"
+GAS_WATER_NOTE = (
+    "The server has not shared a clear separate bill for gas and water like it does for power. "
+    "Gas & Water costs marked estimated are calculated from available meter counts and current listed prices. "
+    "They are not confirmed deductions. The combined bill amount may include other fees. "
+    "Missing readings mean we cannot estimate the full cost. "
+    "Ask the community manager for separate gas and water readings, rates and charges."
+)
 
 
 def number(value):
@@ -50,6 +58,10 @@ class Item:
     detail: str = "The server has not supplied this information."
     comparison: bool = True
     reporting_issue_since: date | None = None
+
+    @property
+    def display_name(self):
+        return GAS_WATER_LABEL if self.name == "Others" else self.name
 
     @property
     def usage(self):
@@ -325,7 +337,7 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
         "This week runs Monday to the selected date. Other dates can be selected to view past days, weeks and months.",
         "Actual charged is reported by the server. Estimated cost is usage × the server's current rate; it is not proof of a deduction or an approved rate.",
         "A difference needs an explanation; it does not by itself prove overcharging. Rate changes, taxes and timing may affect it.",
-        "Others may already contain gas, water or fixed charges. Do not add these figures together without an itemised bill.",
+        "The combined Gas & Water / other charges amount may include gas, water or fixed charges. Do not add these figures together without an itemised bill.",
         "kWh means one unit of electricity. A pulse is a meter count; a confirmed conversion is needed to express gas or water in litres or cubic metres.",
     ] + list(errors)
     if observation_date is None:
@@ -419,7 +431,7 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
                 bill_charge = value(multi.g(bill, "Cost"), name)
                 if bill_units is not None or bill_charge is not None:
                     item.used, item.charged = bill_units, bill_charge
-                    item.detail = "Explicit gas/water entries from the monthly bill; not inferred from Others."
+                    item.detail = "Separate gas/water entries from the monthly bill; not inferred from the combined charge."
                     item.comparison = False
             rate_names = ("EB", "Grid", "Mains") if typ == "EB" else (typ,)
             item.rate = tariff.rate(*rate_names)
@@ -436,7 +448,7 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
             if name == "Others":
                 item.used = item.rate = None
                 item.charged = value(multi.g(bill, "Cost"), "Others")
-                item.detail = "The bill's combined other charges; breakdown not supplied." if item.charged is not None else "No itemised other-charge total supplied for this period."
+                item.detail = "The bill's combined amount; separate gas/water charges and any extra fees have not been confirmed." if item.charged is not None else "No separate gas/water or combined bill amount supplied for this period."
             elif item.used is not None and item.rate is not None:
                 if is_power and slab_unknown:
                     item.detail += " Estimate unavailable: slab rates (different prices at different usage levels) are enabled or have not been checked."
@@ -456,12 +468,13 @@ def build(data, as_of=None, observation_date=None, source="Saved readings", erro
         if observation_date == as_of and key in ("current", "day", "month"):
             fixed = value(home, "FixedChargesToday" if key == "day" else "FixedChargesMonth")
             if fixed is not None:
-                period.items.append(Item("Fixed charges", charged=fixed, detail="Reported separately by the server; may also be included in Others."))
+                period.items.append(Item("Fixed charges", charged=fixed, detail="Reported separately by the server; may also be included in the combined bill amount."))
         if bill and value(multi.g(bill, "Cost"), "Solar") not in (None, 0):
             period.items.append(Item("Solar power", value(multi.g(bill, "Consumption"), "Solar"), "kWh",
                                      charged=value(multi.g(bill, "Cost"), "Solar"), detail="From the monthly bill."))
         periods.append(period)
-    notes.append("Extra / Others to explain shows actual minus expected cost, or the bill's unitemised Others amount. These are separate checks: do not add them together. Differences are not proof of hidden charges; rates, conversions and taxes may need confirmation.")
+    notes.append("Difference / breakdown shows actual minus expected cost, or the bill's combined amount without a breakdown. These are separate checks: do not add them together. Differences are not proof of hidden charges; rates, conversions and taxes may need confirmation.")
+    notes.append(GAS_WATER_NOTE)
     history = _water_history(resources.get("Water", {}), units.get("Water") or "meter units (unit not supplied)", as_of, issues)
     return Statement(as_of, mode, value(home, "MeterBal", "Balance"), source, periods, notes, data, history)
 
@@ -475,9 +488,9 @@ def render_text(statement, period="all"):
             continue
         lines.extend(["", f"{p.title.upper()} ({p.start} to {p.end})"])
         for item in p.items:
-            lines.append(f"{item.name}: {item.usage} | Actual charged: {money(item.charged)} | Estimated cost: {item.estimated_cost}")
+            lines.append(f"{item.display_name}: {item.usage} | Actual charged: {money(item.charged)} | Estimated cost: {item.estimated_cost}")
             lines.append(f"  Rate: {item.rate_text}. {item.check}. {item.detail}")
-            lines.append(f"  Extra / Others to explain: {item.extra_text}")
+            lines.append(f"  Difference / breakdown: {item.extra_text}")
             if item.difference is not None:
                 lines.append(f"  Actual minus estimate: {money(item.difference)}")
         if p.bill_total is not None:
@@ -501,7 +514,7 @@ def render_html(statement, period="all"):
         for item in p.items:
             difference = "" if item.difference is None else f"<br>Actual minus estimate: {e(money(item.difference))}"
             cls = ' class="reporting-issue"' if item.reporting_issue_since else ''
-            rows.append(f"<tr{cls}><th scope='row'>{e(item.name)}</th><td>{e(item.usage)}</td>"
+            rows.append(f"<tr{cls}><th scope='row'>{e(item.display_name)}</th><td>{e(item.usage)}</td>"
                         f"<td>{e(item.rate_text)}</td><td>{e(money(item.charged))}</td><td>{e(item.estimated_cost)}</td>"
                         f"<td>{e(item.extra_text)}</td><td><strong>{e(item.check)}</strong>{difference}<br><small>{e(item.detail)}</small></td></tr>")
         total = f"<p>Server bill total: <strong>{e(money(p.bill_total))}</strong></p>" if p.bill_total is not None else "<p>A complete actual total is unavailable. Missing amounts are not counted as zero.</p>"
@@ -509,7 +522,7 @@ def render_html(statement, period="all"):
             total += f'<p class="issue-banner">Bill total minus the listed charges: {e(money(p.bill_residual))}. Ask for an explanation.</p>'
         warnings = ''.join(f'<p class="issue-banner" role="alert">{e(i.check)}. Zero reported does not mean no water was used.</p>' for i in p.items if i.reporting_issue_since)
         sections.append(f'<section id="{e(p.key)}"><h2>{e(p.title)}</h2><p>{p.start:%d %b %Y} – {p.end:%d %b %Y}</p>{warnings}'
-                        f'<div class="scroll"><table><thead><tr><th>Utility</th><th>Used</th><th>Listed price</th><th>Amount charged</th><th>Expected cost (estimate)</th><th>Extra / Others to explain</th><th>What this means</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>{total}</section>')
+                        f'<div class="scroll"><table><thead><tr><th>Utility</th><th>Used</th><th>Listed price</th><th>Amount charged</th><th>Expected cost (estimate)</th><th>Difference / breakdown</th><th>What this means</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>{total}</section>')
     navigation.append('<a href="#water-history">Day-wise water history</a>')
     history_rows = ''.join(f'<tr class="{"reporting-issue" if d.gap else ""}"><td>{d.day:%d %b %Y}</td><td>{e(d.reading)}</td><td>{e(d.status)}</td></tr>' for d in statement.water_history)
     sections.append('<section id="water-history"><h2>Day-wise water history</h2><p>Raw server readings. Zero reported during the flagged gap does not establish zero consumption.</p>'

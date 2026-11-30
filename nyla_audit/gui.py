@@ -82,7 +82,7 @@ def show_period_grid(parent, period, notes):
             warning_labels.append(warning)
     grid = tk.Frame(body, background="#d8e2eb")
     grid.pack(fill="x")
-    headings = ("Utility", "Consumption", "Rate per unit", "Expected cost (estimate)", "Amount charged", "Extra / Others to explain", "Explanation")
+    headings = ("Utility", "Consumption", "Rate per unit", "Expected cost (estimate)", "Amount charged", "Difference / breakdown", "Explanation")
     weights = (13, 15, 11, 12, 12, 17, 20)
     for col, weight in enumerate(weights):
         grid.columnconfigure(col, weight=weight, uniform="table")
@@ -96,7 +96,7 @@ def show_period_grid(parent, period, notes):
         explanation = item.check + "\n" + item.detail
         if item.difference is not None:
             explanation += "\nActual minus estimate: " + transparency.money(item.difference)
-        values = (item.name, item.usage, item.rate_text, item.estimated_cost,
+        values = (item.display_name, item.usage, item.rate_text, item.estimated_cost,
                   transparency.money(item.charged), item.extra_text, explanation)
         background = "#fff4d6" if item.reporting_issue_since else "#ffffff" if row % 2 else "#f0f5f8"
         for col, content in enumerate(values):

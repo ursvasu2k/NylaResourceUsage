@@ -40,16 +40,22 @@ explains that it could not remember the account.
 - **Gas & Water by day:** shows both utilities side by side for every day of
   the current month, with meter counts, estimated costs and separate daily
   charges when shared by the server. Missing charges stay **Not shared**.
-  These readings help explain **Others** without assuming it contains only
-  gas and water. The last nonzero water reading before a possible gap is
+  These readings help explain the combined bill amount without assuming it
+  contains only gas and water. The last nonzero water reading before a possible gap is
   green; suspected missing water readings are yellow and have no cost estimate.
 - **Past bills:** separates regular electricity, generator electricity and
-  other charges. Under **Others — estimated gas and water**, the app loads that
+  gas/water and other charges. Under **Gas & Water (estimated)**, the app loads that
   bill month's daily readings, multiplies by the current listed prices and
-  compares their total with the billed Others amount. These are estimates,
+  compares their total with the combined bill amount. These are estimates,
   not confirmed separate gas/water deductions. Incomplete readings or a water
   gap prevent a full estimate. The figures keep their paise.
 - **Prices:** shows the community's listed prices in one place.
+
+At the end of the usage, daily-history and bill views, a note explains that
+separate gas/water billing details have not been shared as they have for power.
+Costs marked **estimated** use available counts and current listed prices;
+they are not confirmed deductions. The bill-history column **Gas & Water /
+other charges** keeps the server's combined amount and may include other fees.
 
 The report header shows **Logged in flat** so residents can confirm whose
 account they are viewing. A tiny, light-gray **Vaasu** label appears

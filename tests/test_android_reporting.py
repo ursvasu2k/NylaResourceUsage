@@ -103,7 +103,7 @@ def test_others_breakdown_uses_the_entire_bill_month_and_keeps_paise():
     assert 'Rs 1,191.68' in rows['Gas — estimated cost']
     assert 'Rs 182.13' in rows['Water — estimated cost']
     assert rows['Gas + water — estimated total'] == 'Rs 1,373.81'
-    assert rows['Amount charged under Others'] == 'Rs 1,373.80'
+    assert rows['Combined amount on bill'] == 'Rs 1,373.80'
     assert 'Rs 0.01 less' in rows['Difference from that estimate']
     points['water'].pop(last)
     rows = dict(r.others_rows(points, RATES, first, last, [], 1373.80))
@@ -115,7 +115,7 @@ def test_others_cannot_assign_the_remainder_to_missing_water():
     d = data()
     first = r.period_start(TODAY, 'week')
     rows = dict(r.others_rows(d['resource_points'], RATES, first, TODAY, d['water_gaps'], 10))
-    assert 'Rs 10.00' == rows['Amount charged under Others']
+    assert 'Rs 10.00' == rows['Combined amount on bill']
     assert 'readings may be missing' in rows['Water — estimated cost']
     assert rows['Difference from that estimate'] == 'Cannot check yet'
     assert 'Rs 0.00' not in rows['Water — estimated cost']

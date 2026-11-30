@@ -172,7 +172,7 @@ def test_cli_saved_report_has_separate_utility_views(tmp_path, capsys):
     assert main(['-c', str(config), 'report', '--probe-dir', str(folder),
                  '--date', '2026-11-29', '--as-of', '2026-11-29', '--html', str(target)]) == 0
     output = target.read_text(encoding='utf-8')
-    assert all(label in output for label in ('Gas', 'Water', 'Current bill so far', 'Week', 'Month', 'Others'))
+    assert all(label in output for label in ('Gas', 'Water', 'Current bill so far', 'Week', 'Month', 'Gas &amp; Water / other charges'))
     assert 'Rs 17.00' in output and 'Matches within Rs 1' in output
     assert 'Not available' in capsys.readouterr().out
 
@@ -375,7 +375,19 @@ def test_unit_rates_are_always_visible_and_power_units_are_clear():
     assert rates['Gas'] == 'Rs 1.792 / Pulse'
     assert rates['Water'] == 'Rs 50 / KL'
     assert 'Listed prices' in t.render_text(report)
-    assert 'Extra / Others to explain' in t.render_html(report)
+    assert 'Difference / breakdown' in t.render_html(report)
+
+
+def test_gas_water_label_preserves_combined_server_amount_and_estimate_caveat():
+    bill = {'Data': {'Consumption': {'EB': 10, 'DG': 0},
+                     'Cost': {'EB': 85, 'DG': 0, 'Others': 1373.80}, 'TotalAmount': 1458.80}}
+    report = t.build({**BASE, 'bill_2026-10': bill}, TODAY, TODAY)
+    combined = item(report, 'bill_2026-10', 'Others')
+    assert combined.display_name == 'Gas & Water / other charges'
+    assert combined.charged == 1373.80 and combined.estimate is None
+    for output in (t.render_text(report), t.render_html(report)):
+        assert 'Others' not in output and '1,373.80' in output
+        assert 'not confirmed deductions' in output and 'may include other fees' in output
 
 
 def test_bill_total_difference_is_exposed_without_folding_it_into_others():

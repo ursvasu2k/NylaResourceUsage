@@ -6,6 +6,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from elnet import _get, _num, rate_line
 
 UNKNOWN = 'Not shared by the server'
+GAS_WATER_NOTE = (
+    'The server has not shared a clear separate bill for gas and water like it does for power. '
+    'Gas & Water costs marked estimated are our calculation: available meter counts × current listed prices. '
+    'They are not confirmed deductions. The combined bill amount may include other fees. '
+    'Missing readings mean we cannot estimate the full cost. '
+    'Ask the community manager for separate gas and water readings, rates and charges.'
+)
 
 
 def community_now():
@@ -230,7 +237,7 @@ def resource_estimates(points, rates, first, last, gaps):
     return result
 
 
-def others_rows(points, rates, first, last, gaps, charged, amount_label='Amount charged under Others'):
+def others_rows(points, rates, first, last, gaps, charged, amount_label='Combined amount on bill'):
     estimates = resource_estimates(points, rates, first, last, gaps)
     gas, water = [estimates[k][0] for k in ('gas', 'water')]
     expected = None if gas is None or water is None else float(Decimal(str(gas))+Decimal(str(water)))
