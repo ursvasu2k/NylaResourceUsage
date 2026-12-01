@@ -185,6 +185,53 @@ def resource_rows(data, period):
     return rows
 
 
+def utility_breakdown(data, period):
+    """Keep billed money, estimates and the quality of readings separate."""
+    today = data['today']
+    first = period_start(today, period)
+    rows = []
+    for index, (name, values) in enumerate(power_rows(data, period)):
+        values = dict(values)
+        code = ('eb', 'dg')[index]
+        units_known = values['Used'] != UNKNOWN
+        if period == 'week':
+            points = data['power_points'].get(code, {})
+            missing = sum(points.get(first+timedelta(days=i)) is None for i in range((today-first).days+1))
+            reading = f'{missing} day(s) without a reading' if missing else 'Daily readings received'
+        else:
+            reading = 'Server usage received' if units_known else 'Usage reading not shared'
+        rows.append({'name': ('Grid power', 'DG power')[index], 'used': values['Used'],
+                     'price': values['Price for 1 unit']+' / kWh' if values['Price for 1 unit'] != UNKNOWN else UNKNOWN,
+                     'actual': values['Amount charged'], 'estimate': values['Expected cost'],
+                     'reading': reading, 'difference': values['Difference'], 'warning': not units_known})
+    for name in ('gas', 'water'):
+        points = data['resource_points'].get(name, {})
+        days = [first+timedelta(days=i) for i in range((today-first).days+1)]
+        missing = sum(points.get(d) is None for d in days)
+        recorded = sum(points[d] for d in days if points.get(d) is not None)
+        gap = gap_for(data['water_gaps'], first, today) if name == 'water' else None
+        expected = resource_estimates(data['resource_points'], data['rates'], first, today, data['water_gaps'])[name][0]
+        charged = total(data['resource_cost_points'].get(name, {}), first, today)
+        if gap:
+            used = f'{recorded:,.0f} counts recorded; full use unknown' if recorded else 'Unknown; server reports zero or no reading'
+            reading = f'Possible reporting gap since {gap:%d %b %Y}'
+            last = max((d for d, n in points.items() if d < gap and n is not None and n > 0), default=None)
+            if last:
+                reading += f'. Last positive: {last:%d %b}, {points[last]:,.0f} counts'
+        elif missing:
+            used = f'{recorded:,.0f} counts recorded; full use unknown' if missing < len(days) else 'Unknown'
+            reading = f'{missing} of {len(days)} day(s) without a reading'
+        else:
+            used = f'{recorded:,.0f} meter counts'
+            reading = 'Daily readings received'
+            if any(points[d] == 0 for d in days):
+                reading += '; some days report zero (reason unknown)'
+        rows.append({'name': name.title(), 'used': used, 'price': rate_line(data['rates'], (name,)),
+                     'actual': money(charged), 'estimate': money(expected) if expected is not None else 'Cannot calculate reliably',
+                     'reading': reading, 'difference': comparison(charged, expected), 'warning': bool(gap or missing)})
+    return rows
+
+
 def remaining_deduction(total_deducted, grid, generator, solar, fixed):
     """A remainder needs a confirmed SAME-PERIOD total and every known charge.
 
@@ -249,12 +296,13 @@ def others_rows(points, rates, first, last, gaps, charged, amount_label='Combine
     return rows
 
 
-def water_history(data):
+def water_history(data, first=None, end=None):
     today, points, gaps = data['today'], data['resource_points'].get('water', {}), data['water_gaps']
-    first = today.replace(day=1)
+    first = first or today.replace(day=1)
+    end = min(end or today, today)
     last_before = {max((d for d, n in points.items() if d < start and n is not None and n > 0), default=None) for start, _ in gaps}
     rows = []
-    for i in range((today-first).days+1):
+    for i in range((end-first).days+1):
         day = first+timedelta(days=i)
         n = points.get(day)
         gap = gap_for(gaps, day, day)
@@ -267,10 +315,10 @@ def water_history(data):
     return rows
 
 
-def gas_water_history(data):
+def gas_water_history(data, first=None, end=None):
     """Pair daily readings without treating estimates as confirmed deductions."""
     rows = []
-    for day, water, meaning, gap, last in water_history(data):
+    for day, water, meaning, gap, last in water_history(data, first, end):
         estimates = resource_estimates(data['resource_points'], data['rates'], day, day, data['water_gaps'])
         cells = []
         for name in ('gas', 'water'):
@@ -280,6 +328,7 @@ def gas_water_history(data):
             expected = estimates[name][0]
             charged = data.get('resource_cost_points', {}).get(name, {}).get(day)
             lines = ['Used: '+used,
+                     'Unit price: '+rate_line(data['rates'], (name,)),
                      'Estimated cost: '+('Cannot calculate' if expected is None else money(expected)),
                      'Charged: '+('Not shared' if charged is None else money(charged))]
             if missing_water:

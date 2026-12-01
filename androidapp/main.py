@@ -176,6 +176,18 @@ def fetch(server, username, password, months=MONTHS, today=None, known_since=Non
         except elnet.ELNetError:
             if cost and kind == 2:
                 result['messages'].append('The server has not shared separate gas and water charges. Estimates are not actual deductions.')
+        if key == 'resource_points':
+            # Read history even when last month's bill is not yet available.
+            # This also detects a reporting gap after a fresh install in a new month.
+            y, m = elnet.prev_month(today.year, today.month)
+            first, last = report.month_bounds(y, m)
+            try:
+                history = report.dated_resources(read(client.resources, period_code=1,
+                    start=first.isoformat(), end=last.isoformat(), resource_type=2, in_cost=False))
+                for name, points in history.items():
+                    result[key][name] = {**points, **result[key].get(name, {})}
+            except elnet.ELNetError:
+                result['messages'].append('Last month’s gas and water readings could not be loaded. Earlier reporting gaps cannot be checked.')
     water = result['resource_points'].get('water', {})
     result['water_gaps'] = report.water_gaps(water, known_since)
     result['details_loading'] = False
@@ -520,6 +532,17 @@ class Nyla(App):
             box.add_widget(wrap_label(f'Water readings may be missing since {gap:%d %B %Y}. A zero on the server does not mean you used no water. Ask the facilities team to check the meter and its connection.', color=BROWN, bold=True))
         return gap
 
+    def _breakdown(self, box, data, period):
+        table = Table(['Utility', 'Usage, price and charges'], weights=[0.22, 0.78])
+        for row in report.utility_breakdown(data, period):
+            lines = [f"Used: {row['used']}", f"Unit price: {row['price']}",
+                     f"Actual charged: {row['actual']}", f"Estimated cost: {row['estimate']}",
+                     f"Readings: {row['reading']}"]
+            if row['actual'] != report.UNKNOWN:
+                lines.append('Difference: '+row['difference'])
+            table.add_row([row['name'], '\n'.join(lines)], bg=HILITE if row['warning'] else None)
+        box.add_widget(table)
+
     def _overview(self, box):
         controls = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(4))
         for key, label in [('day', 'Today'), ('week', 'This week'), ('month', 'This month')]:
@@ -533,13 +556,13 @@ class Nyla(App):
         if self.data.get('home_checked'):
             box.add_widget(wrap_label('Electricity and balance checked: '+self.data['home_checked'], color=MUTED, font=12))
         self._warning(box, start, today)
+        box.add_widget(wrap_label('Your utility breakdown', font=18, bold=True))
+        box.add_widget(wrap_label('Actual charged = amount shared by the server. Estimated cost = recorded usage × current listed price. Missing readings mean the full cost is unknown.', color=MUTED, font=12))
+        self._breakdown(box, self.data, self.period)
+        box.add_widget(wrap_label('One electricity unit = 1 kWh. Gas and water are reported as meter counts (pulses). Litres of water or gas volume per count have not been shared.', color=MUTED, font=12))
         deductions, remainder = report.deduction_check(self.data, self.period)
         self._card(box, 'Where did my balance go?', deductions)
         box.add_widget(wrap_label('Remaining deduction = total deducted minus grid, generator and other known charges. It may include gas, water or other fees. A balance by itself is not the total deducted. The server has not shared an all-utilities total for this period.', color=MUTED, font=12))
-        for name, values in report.power_rows(self.data, self.period):
-            self._card(box, name, values)
-        for name, values in report.resource_rows(self.data, self.period):
-            self._card(box, name, values, warning=name == 'Water' and bool(report.gap_for(self.data['water_gaps'], start, today)))
         self._card(box, 'Gas & Water (estimated)', report.others_rows(
             self.data['resource_points'], self.data['rates'], start, today,
             self.data['water_gaps'], remainder, amount_label='Remaining deduction (not itemized)'))
@@ -558,14 +581,27 @@ class Nyla(App):
             box.add_widget(wrap_label('Loading gas and water readings. Power is ready under Usage & costs.', color=MUTED))
             return
         today = self.data['today']
-        box.add_widget(wrap_label(f'{today:%B %Y}', color=MUTED))
+        months = sorted({today.replace(day=1)} | {day.replace(day=1)
+            for points in self.data['resource_points'].values() for day in points if day <= today}, reverse=True)
+        labels = {month.strftime('%B %Y'): month for month in months}
+        selected = getattr(self, '_resource_month', today.replace(day=1))
+        if selected not in months:
+            selected = months[0]
+        selector = Spinner(text=selected.strftime('%B %Y'), values=list(labels), size_hint_y=None, height=dp(44))
+        def select(_widget, label):
+            self._resource_month = labels[label]
+            self._show('resources')
+        selector.bind(text=select)
+        box.add_widget(selector)
+        first, end = report.month_bounds(selected.year, selected.month)
+        end = min(end, today)
         box.add_widget(wrap_label('Daily gas and water readings, with estimated costs.', color=MUTED, font=12))
-        self._warning(box, today.replace(day=1), today)
+        self._warning(box, first, end)
         prices = [name.title()+' price: '+elnet.rate_line(self.data['rates'], (name,)) for name in ('gas', 'water')]
         box.add_widget(wrap_label('\n'.join(prices), color=MUTED, font=12))
         box.add_widget(wrap_label('Counts are not litres. Estimated costs use the current prices; they are not confirmed deductions.', color=MUTED, font=12))
         table = Table(['Date', 'Gas', 'Water'], weights=[0.18, 0.41, 0.41])
-        for day, gas, water, gap, last in report.gas_water_history(self.data):
+        for day, gas, water, gap, last in report.gas_water_history(self.data, first, end):
             table.add_row([day.strftime('%d %b'), gas, water], bg=HILITE if gap else GOOD if last else None)
         box.add_widget(table)
         box.add_widget(wrap_label('Estimates assume one meter count per price-list pulse; ask the manager to confirm this. Charged means the separate daily amount shared by the server. Yellow marks a possible water reporting gap; green marks the last nonzero water reading before it.', color=MUTED, font=12))
@@ -596,12 +632,12 @@ class Nyla(App):
             detail.clear_widgets()
             bill = next(r for r in rows if r['month'] == month)
             detail.add_widget(wrap_label(f"Bill total: {report.money(bill['total'])}", bold=True))
-            for code, label, aliases in [('eb', 'Regular electricity', ('grid', 'eb')), ('dg', 'Backup electricity', ('dg', 'generator'))]:
-                units = bill[code+'_units']; price = report.rate(self.data['rates'], *aliases)
-                expected = report.cost(units, price) if self.data['flat_rate_confirmed'] else None
-                self._card(detail, label, [('Used', report.UNKNOWN if units is None else f'{units:,.3f} electricity units'),
-                    ('Expected at listed price', report.money(expected)), ('Amount charged', report.money(bill[code])),
-                    ('Difference', report.comparison(bill[code], expected))])
+            billing_data = {**self.data, 'today': bill.get('end', self.data['today']),
+                'usage': {f'month_{code}{suffix}': bill.get(code if suffix else code+'_units')
+                          for code in ('eb', 'dg') for suffix in ('', '_charge')},
+                'resource_points': bill.get('resource_points', {}), 'resource_cost_points': {},
+                'water_gaps': bill.get('water_gaps', [])}
+            self._breakdown(detail, billing_data, 'month')
             if bill.get('start') and bill.get('end'):
                 self._card(detail, 'Gas & Water (estimated)', report.others_rows(
                     bill.get('resource_points', {}), self.data['rates'], bill['start'], bill['end'],

@@ -1,6 +1,19 @@
 # NylaResourceUsage
 This repo was created to track gas, water, and electricity usage for internal and personal use.
 
+The Android **Usage & costs** screen shows Grid power, DG power, Gas and Water
+in a table. Each utility has usage, unit price, actual charged amount, estimated
+cost and a reading status. Unavailable actual charges stay unknown; an estimate
+is never presented as a deduction. Gas/water counts are not labelled as litres
+or gas volume without a verified conversion. Suspected water reporting gaps
+suppress the estimate instead of displaying a misleading zero cost.
+
+**Gas & Water by day** includes a month selector, unit prices and the last
+positive water reading before a detected gap. The app also requests the previous
+month's readings independently of bill availability, so a fresh installation
+can detect a gap continuing into a new month. Past bill breakdowns use current
+listed prices for estimates and explicitly qualify the historical-rate assumption.
+
 - `reports/` – research report on transparent prepaid utility metering (ELNet PPS / Elmeasure, alternatives, Indian regulation, build vs buy).
 - `research_notes/` – the source notes behind the report.
 - `nyla_audit/` – a read-only tool that audits your own flat's prepaid meter deductions.

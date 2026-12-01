@@ -66,6 +66,72 @@ def test_week_does_not_reuse_month_or_day_charge():
     assert values['Amount charged'] == r.UNKNOWN
 
 
+def test_tenant_breakdown_separates_actual_cost_from_estimate_and_missing_water():
+    rows = {row['name']: row for row in r.utility_breakdown(data(), 'day')}
+    assert set(rows) == {'Grid power', 'DG power', 'Gas', 'Water'}
+    assert rows['Grid power']['actual'] == rows['Grid power']['estimate'] == 'Rs 17.00'
+    assert rows['DG power']['actual'] == 'Rs 0.00'
+    assert rows['Gas']['actual'] == r.UNKNOWN and rows['Gas']['estimate'] == 'Rs 3.58'
+    assert '1.792' in rows['Gas']['price'] and 'pulse' in rows['Gas']['price']
+    water = rows['Water']
+    assert water['warning'] and 'Unknown' in water['used']
+    assert water['estimate'] == 'Cannot calculate reliably'
+    assert '08 Nov 2026' in water['reading'] and '07 Nov' in water['reading']
+    assert water['actual'] == r.UNKNOWN
+
+
+def test_partial_resource_history_shows_recorded_count_without_full_period_cost():
+    d = data()
+    d['resource_points']['gas'].pop(date(2026, 11, 1))
+    gas = next(row for row in r.utility_breakdown(d, 'month') if row['name'] == 'Gas')
+    assert '56 counts recorded; full use unknown' == gas['used']
+    assert '1 of 29' in gas['reading']
+    assert gas['estimate'] == 'Cannot calculate reliably' and gas['warning']
+    grid = r.utility_breakdown(d, 'week')[0]
+    assert 'without a reading' in grid['reading'] and grid['actual'] == r.UNKNOWN
+
+
+def test_daily_history_can_show_previous_month_and_keeps_unit_price_in_each_cell():
+    d = data()
+    d['today'] = date(2026, 12, 1)
+    rows = r.gas_water_history(d, date(2026, 11, 1), date(2026, 11, 30))
+    assert len(rows) == 30 and rows[6][0] == date(2026, 11, 7)
+    assert '1.792' in rows[6][1] and '0.014' in rows[6][2]
+    assert rows[6][4] and rows[7][3]
+    assert 'Cannot calculate' in rows[7][2]
+
+
+def test_fresh_december_load_detects_november_gap_even_when_bill_is_unavailable():
+    from types import SimpleNamespace
+    calls = []
+    class FakeClient:
+        def __init__(self, *args): pass
+        def login(self): pass
+        def home(self): return {'Data': HOME}
+        def tariff(self): return {'Data': []}
+        def slabs(self): return {'Data': {'IsSlabAvailable': False}}
+        def bill(self, *args): raise elnet.ELNetError('HTTP 400')
+        def resources(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get('in_cost'): raise elnet.ELNetError('HTTP 405')
+            first, last = date.fromisoformat(kwargs['start']), date.fromisoformat(kwargs['end'])
+            days = [first+timedelta(days=i) for i in range((last-first).days+1)]
+            return {'Data': {'DigitalInputs': [{'Name': 'Gas'}, {'Name': 'Water'}],
+                'Resources': [{'Axis': day.isoformat(), 'Value': [
+                    {'DIName': 'DI1', 'DIValue': 3},
+                    {'DIName': 'DI2', 'DIValue': 313 if day == date(2026, 11, 7) else 0}]} for day in days]},
+                '_nyla_query': {'Input': 1, 'StartDate': kwargs['start'], 'EndDate': kwargs['end']}}
+    module = SimpleNamespace(Client=FakeClient, **{n: getattr(elnet, n) for n in
+        ('ELNetError', '_get', '_num', 'home_usage', 'tariff_rates', 'prev_month', 'parse_bill')})
+    fetch = load_main_function('fetch', {'MONTHS': 12, 'date': date, 'timedelta': timedelta, 'elnet': module, 'report': r})
+    d = fetch('http://example.test', 'dummy', 'dummy', months=1, today=date(2026, 12, 1))
+    assert d['rows'] == []
+    assert d['water_gaps'] == [(date(2026, 11, 8), None)]
+    assert d['resource_points']['water'][date(2026, 11, 7)] == 313
+    assert d['resource_points']['gas'][date(2026, 12, 1)] == 3
+    assert any(c['start'] == '2026-11-01' and c['end'] == '2026-11-30' for c in calls)
+
+
 def test_electricity_units_and_charges_come_from_the_same_home_response():
     d = data()
     d['power_points'] = {'eb': {TODAY: 99}}
@@ -294,7 +360,9 @@ def test_fetch_requests_dated_history_and_handles_unavailable_costs():
         prev_month = staticmethod(elnet.prev_month)
     fetch = load_main_function('fetch', {'MONTHS': 12, 'date': date, 'timedelta': timedelta, 'elnet': Module, 'report': r})
     d = fetch('http://example.test', 'dummy', 'dummy', months=0, today=TODAY)
-    assert all(c['period_code'] == 1 and c['start'] == '2026-11-01' and c['end'] == '2026-11-29' for c in calls)
+    assert all(c['period_code'] == 1 for c in calls)
+    assert any(c['start'] == '2026-10-01' and c['end'] == '2026-10-31' and c['resource_type'] == 2 for c in calls)
+    assert all((c['start'], c['end']) in [('2026-11-01', '2026-11-29'), ('2026-10-01', '2026-10-31')] for c in calls)
     assert d['water_gaps'][0][0] == date(2026, 11, 8)
     assert d['resource_cost_points'] == {}
     assert any('not actual deductions' in msg for msg in d['messages'])
